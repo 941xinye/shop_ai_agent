@@ -2,10 +2,10 @@
 
 namespace Tests\Feature\Agent;
 
-use App\Agent\CustomerServiceAgent;
 use App\Agent\Integrations\CurrentStoreManager;
 use App\Agent\Integrations\FeishuCardBuilder;
 use App\Agent\Integrations\FeishuClient;
+use App\Agent\ServiceDesk;
 use App\Agent\SessionManager;
 use App\Agent\ToolRegistry;
 use App\Jobs\FeishuMessageJob;
@@ -44,6 +44,13 @@ class FeishuMessageJobTest extends TestCase
 
             if (str_contains($url, '/reply')) {
                 return Http::response(['code' => 0, 'data' => ['message_id' => 'om_reply']]);
+            }
+
+            if (isset($request['response_format'])) {
+                return Http::response(['choices' => [['message' => [
+                    'role' => 'assistant',
+                    'content' => '{"agent":"customer_service","reason":"问候","sentiment":"neutral","handoff":false}',
+                ]]]]);
             }
 
             return Http::response([
@@ -85,6 +92,13 @@ class FeishuMessageJobTest extends TestCase
 
             if (str_contains($url, '/reply')) {
                 return Http::response(['code' => 0, 'data' => ['message_id' => 'om_reply']]);
+            }
+
+            if (isset($request['response_format'])) {
+                return Http::response(['choices' => [['message' => [
+                    'role' => 'assistant',
+                    'content' => '{"agent":"product_advisor","reason":"商品咨询","sentiment":"neutral","handoff":false}',
+                ]]]]);
             }
 
             $calls++;
@@ -167,6 +181,51 @@ class FeishuMessageJobTest extends TestCase
         });
     }
 
+    public function test_handoff_replies_with_a_handoff_card(): void
+    {
+        Http::fake(function (Request $request) {
+            $url = $request->url();
+
+            if (str_contains($url, 'tenant_access_token')) {
+                return Http::response(['code' => 0, 'tenant_access_token' => 't-token']);
+            }
+
+            if (str_contains($url, '/reply')) {
+                return Http::response(['code' => 0, 'data' => ['message_id' => 'om_reply']]);
+            }
+
+            if (isset($request['response_format'])) {
+                return Http::response(['choices' => [['message' => [
+                    'role' => 'assistant',
+                    'content' => '{"agent":"customer_service","reason":"用户要求人工","sentiment":"angry","handoff":true}',
+                ]]]]);
+            }
+
+            return Http::response([
+                'choices' => [[
+                    'message' => ['role' => 'assistant', 'content' => '已为您转接人工客服'],
+                ]],
+            ]);
+        });
+
+        $this->job('feishu_handoff_session', '我要投诉！', 'om_msg')->handle(...$this->dependencies());
+
+        Http::assertSent(function (Request $request): bool {
+            if (! str_contains($request->url(), '/messages/om_msg/reply')) {
+                return false;
+            }
+
+            if ($request['msg_type'] !== 'interactive') {
+                return false;
+            }
+
+            $card = json_decode((string) $request['content'], true);
+
+            return is_array($card)
+                && ($card['header']['title']['content'] ?? '') === '已转接人工客服';
+        });
+    }
+
     private function job(string $sessionId, string $input, string $messageId): FeishuMessageJob
     {
         return new FeishuMessageJob($sessionId, $input, 'oc_chat', $messageId);
@@ -178,7 +237,7 @@ class FeishuMessageJobTest extends TestCase
     private function dependencies(): array
     {
         return [
-            app(CustomerServiceAgent::class),
+            app(ServiceDesk::class),
             app(FeishuClient::class),
             app(FeishuCardBuilder::class),
             app(ToolRegistry::class),

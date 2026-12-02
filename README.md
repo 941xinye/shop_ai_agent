@@ -145,6 +145,67 @@ php artisan queue:work
 | `/reset` | 重置当前飞书会话 |
 会话按 `feishu_{chat_id}_{open_id}` 隔离，同一群里不同用户的上下文互不影响；重复的事件用 `event_id` 做幂等，不会被飞书重试重复处理。
 
+## 业务实战（Phase 7）
+
+Phase 7 把前六个阶段的积木串成一个完整的跨境电商客服 Agent：路由、情绪安抚、转人工、真实站点数据、流式输出和飞书卡片共用同一套业务编排。
+
+### 业务链路
+
+```
+用户消息
+  -> ServiceDesk（业务编排入口）
+       -> RouterAgent 一次结构化调用
+            { agent, reason, sentiment, handoff }
+       -> 情绪为 negative / angry：回答前自动补安抚语
+       -> handoff=true：强制转人工，记录 agent_handoff 日志
+       -> 按路由结果交给专职 Agent（售后 / 导购 / 数据分析 / 转人工）
+            -> ReAct 循环 + 工具调用（Phase 0/5）
+            -> 会话记忆 + 用户画像 + 上下文压缩（Phase 1/2）
+```
+
+入口覆盖：CLI（`--mode=router`）、Web SSE（`/agent`）、REST API（`/api/agent/chat`）、飞书群机器人。
+
+### 五种典型问题
+
+| 用户问题 | 预期路由 | 工具 |
+|----------|----------|------|
+| A1001 到哪了？ | customer_service | query_order → query_logistics |
+| 有蓝牙耳机吗？ | product_advisor | search_product |
+| 寄到美国 1.5 公斤运费多少？ | product_advisor | calculate_shipping |
+| 电子品类退货政策是什么？ | customer_service | get_return_policy / search_knowledge |
+| 我要投诉，转人工！ | human_handoff | 无（安抚 + 转接说明） |
+
+关键路径的 tool_call 控制在 3 步以内；`LLM_MAX_STEPS` 仍是防死循环的保险丝。
+
+### 三个演示
+
+```bash
+# 1. CLI：观察路由、情绪、工具调用与 ReAct 过程
+php artisan agent:chat --mode=router --stream
+
+# 2. Web：流式对话 + 路由/情绪/工具调用可视化
+php artisan serve
+# 打开 http://localhost:8000/agent
+
+# 3. 飞书：群里 @机器人 提问，商品/订单/运费以卡片回复
+php artisan serve
+php artisan queue:work
+```
+
+REST API 同步响应新增业务字段：
+
+```json
+{
+  "session_id": "demo",
+  "status": "completed",
+  "agent": "customer_service",
+  "sentiment": "neutral",
+  "handoff": false,
+  "answer": "..."
+}
+```
+
+情绪判断与安抚语由 `ServiceDesk` 统一处理，各渠道行为一致；转人工目前记录 `agent_handoff` 日志，后续可平滑接入工单系统或人工坐席。
 
 ## License
 

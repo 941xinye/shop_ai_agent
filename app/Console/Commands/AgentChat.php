@@ -4,7 +4,7 @@ namespace App\Console\Commands;
 
 use App\Agent\CustomerServiceAgent;
 use App\Agent\PlannerAgent;
-use App\Agent\RouterAgent;
+use App\Agent\ServiceDesk;
 use App\Agent\SessionManager;
 use App\Agent\UserProfileManager;
 use Illuminate\Console\Command;
@@ -23,7 +23,7 @@ class AgentChat extends Command
     public function handle(
         CustomerServiceAgent $agent,
         PlannerAgent $planner,
-        RouterAgent $router,
+        ServiceDesk $desk,
         SessionManager $sessions,
         UserProfileManager $profiles,
     ): int {
@@ -38,7 +38,7 @@ class AgentChat extends Command
 
         if ($this->option('reset')) {
             if ($mode === 'router') {
-                $router->reset($sessionId);
+                $desk->reset($sessionId);
                 $this->info("已清空会话 [{$sessionId}]。");
             } elseif ($mode === 'react') {
                 $sessions->reset($sessionId);
@@ -113,25 +113,51 @@ class AgentChat extends Command
 
                     $this->line('助手: '.$run['answer']);
                 } elseif ($mode === 'router') {
-                    $route = $router->route($input, $sessionId);
-                    $this->line(sprintf('  [路由] %s（%s）', $route['agent'], $route['reason']));
+                    $streaming = (bool) $this->option('stream');
+                    $answerStarted = false;
 
-                    if ($this->option('stream')) {
-                        $this->output->write('助手: ');
-
-                        $router->dispatch($sessionId, $route, $input, function (string $chunk): void {
-                            $this->output->write($chunk);
-                            flush();
-                        }, function (string $name, string $arguments, array $result) use ($onToolCall): void {
-                            $this->newLine();
-                            $onToolCall($name, $arguments, $result);
+                    $onToken = function (string $chunk) use (&$answerStarted): void {
+                        if (! $answerStarted) {
                             $this->output->write('助手: ');
-                        });
+                            $answerStarted = true;
+                        }
 
+                        $this->output->write($chunk);
+                        flush();
+                    };
+
+                    $onStreamToolCall = function (string $name, string $arguments, array $result) use ($onToolCall, &$answerStarted): void {
                         $this->newLine();
+                        $onToolCall($name, $arguments, $result);
+                        $answerStarted = false;
+                    };
+
+                    $result = $desk->handle(
+                        $sessionId,
+                        $input,
+                        $streaming ? $onToken : null,
+                        $streaming ? $onStreamToolCall : $onToolCall,
+                        function (array $route): void {
+                            $this->line(sprintf(
+                                '  [路由] %s（%s） 情绪=%s',
+                                $route['agent'],
+                                $route['reason'],
+                                $route['sentiment'],
+                            ));
+                        },
+                        function (array $route): void {
+                            $this->line(sprintf('  [转人工] 已记录，原因：%s', $route['reason']));
+                        },
+                    );
+
+                    if ($streaming) {
+                        if ($answerStarted) {
+                            $this->newLine();
+                        } else {
+                            $this->line('助手: '.$result['answer']);
+                        }
                     } else {
-                        $answer = $router->dispatch($sessionId, $route, $input, null, $onToolCall);
-                        $this->line('助手: '.$answer);
+                        $this->line('助手: '.$result['answer']);
                     }
                 } elseif ($this->option('stream')) {
                     // 边生成边输出：先打印前缀，工具调用后重新起一行继续流式输出

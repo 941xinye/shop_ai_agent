@@ -15,11 +15,24 @@ class AgentChatJobTest extends TestCase
 
     public function test_job_executes_a_full_chat_turn_and_persists_the_answer(): void
     {
-        Http::fake(fn (Request $request) => Http::response([
-            'choices' => [[
-                'message' => ['role' => 'assistant', 'content' => '我是异步客服'],
-            ]],
-        ]));
+        Http::fake(function (Request $request) {
+            if (isset($request['response_format'])) {
+                return Http::response([
+                    'choices' => [[
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => '{"agent":"customer_service","reason":"普通咨询","sentiment":"neutral","handoff":false}',
+                        ],
+                    ]],
+                ]);
+            }
+
+            return Http::response([
+                'choices' => [[
+                    'message' => ['role' => 'assistant', 'content' => '我是异步客服'],
+                ]],
+            ]);
+        });
 
         // 测试环境 QUEUE_CONNECTION=sync，dispatch 会立即执行
         AgentChatJob::dispatch('job-session', '你好');

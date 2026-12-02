@@ -87,15 +87,28 @@ class AgentChatApiTest extends TestCase
 
     private function fakeLlm(): void
     {
-        Http::fake(fn (Request $request) => Http::response([
-            'choices' => [[
-                'message' => ['role' => 'assistant', 'content' => '您好，有什么可以帮您？'],
-            ]],
-            'usage' => [
-                'prompt_tokens' => 10,
-                'completion_tokens' => 5,
-                'total_tokens' => 15,
-            ],
-        ]));
+        Http::fake(function (Request $request) {
+            if (isset($request['response_format'])) {
+                return Http::response([
+                    'choices' => [[
+                        'message' => [
+                            'role' => 'assistant',
+                            'content' => '{"agent":"customer_service","reason":"普通咨询","sentiment":"neutral","handoff":false}',
+                        ],
+                    ]],
+                ]);
+            }
+
+            return Http::response([
+                'choices' => [[
+                    'message' => ['role' => 'assistant', 'content' => '您好，有什么可以帮您？'],
+                ]],
+                'usage' => [
+                    'prompt_tokens' => 10,
+                    'completion_tokens' => 5,
+                    'total_tokens' => 15,
+                ],
+            ]);
+        });
     }
 }

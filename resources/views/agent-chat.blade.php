@@ -150,6 +150,29 @@
             color: #8a1f1f;
         }
 
+        .route-chip {
+            font-size: 12px;
+            color: #374151;
+            background: #eef1f4;
+            border-radius: 999px;
+            padding: 3px 10px;
+        }
+
+        .route-chip.handoff {
+            color: #8a4b00;
+            background: #fff1e0;
+        }
+
+        .handoff-note {
+            width: 100%;
+            background: #fff7e6;
+            border: 1px solid var(--tool-border);
+            border-radius: 10px;
+            padding: 8px 12px;
+            font-size: 12px;
+            color: #8a4b00;
+        }
+
         .hint { color: var(--muted); font-size: 13px; text-align: center; margin: auto; }
 
         form {
@@ -191,7 +214,7 @@
     </header>
 
     <div id="log">
-        <p class="hint">试试：A1001 到哪了？有蓝牙耳机吗？寄到美国 1.5 公斤运费多少？</p>
+        <p class="hint">试试：A1001 到哪了？有蓝牙耳机吗？寄到美国 1.5 公斤运费多少？我要投诉，转人工！</p>
     </div>
 
     <form id="composer">
@@ -209,6 +232,20 @@
     const newSessionButton = document.getElementById('new-session');
 
     const storageKey = 'agent_session_id';
+
+    const AGENT_LABELS = {
+        customer_service: '售后客服',
+        product_advisor: '商品导购',
+        data_analyst: '数据分析',
+        human_handoff: '转人工',
+    };
+
+    const SENTIMENT_LABELS = {
+        positive: '满意',
+        neutral: '正常',
+        negative: '不满',
+        angry: '愤怒',
+    };
 
     function newSessionId() {
         if (window.crypto && typeof window.crypto.randomUUID === 'function') {
@@ -297,6 +334,23 @@
         scrollToBottom();
     }
 
+    function appendRoute(assistant, data) {
+        const chip = document.createElement('div');
+        chip.className = 'route-chip' + (data.handoff ? ' handoff' : '');
+        chip.textContent = '路由：' + (AGENT_LABELS[data.agent] || data.agent)
+            + ' · 情绪：' + (SENTIMENT_LABELS[data.sentiment] || data.sentiment);
+        assistant.appendChild(chip);
+        scrollToBottom();
+    }
+
+    function appendHandoff(assistant, data) {
+        const note = document.createElement('div');
+        note.className = 'handoff-note';
+        note.textContent = '已触发转人工：' + (data.reason || '需要人工协助');
+        assistant.appendChild(note);
+        scrollToBottom();
+    }
+
     function setBusy(busy) {
         sendButton.disabled = busy;
         input.disabled = busy;
@@ -309,6 +363,14 @@
         const url = '/agent/stream?session=' + encodeURIComponent(sessionId)
             + '&message=' + encodeURIComponent(text);
         const source = new EventSource(url);
+
+        source.addEventListener('route', function (event) {
+            appendRoute(assistant, JSON.parse(event.data));
+        });
+
+        source.addEventListener('handoff', function (event) {
+            appendHandoff(assistant, JSON.parse(event.data));
+        });
 
         source.addEventListener('token', function (event) {
             appendToken(assistant, JSON.parse(event.data).content);

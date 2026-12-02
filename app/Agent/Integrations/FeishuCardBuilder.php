@@ -144,10 +144,41 @@ class FeishuCardBuilder
     }
 
     /**
+     * 转人工卡片：明确告知用户已转接，并保留路由原因。
+     *
+     * @param  array{reason?: string, sentiment?: string, answer?: string}  $result
+     * @return array<string, mixed>
+     */
+    public function handoffCard(array $result): array
+    {
+        $reason = trim((string) ($result['reason'] ?? ''));
+
+        $lines = ['**原因**：'.($reason !== '' ? $reason : '-')];
+
+        $sentiment = match ((string) ($result['sentiment'] ?? '')) {
+            'positive' => '满意',
+            'negative' => '不满',
+            'angry' => '强烈不满',
+            'neutral' => '正常',
+            default => '',
+        };
+
+        if ($sentiment !== '') {
+            $lines[] = "**情绪**：{$sentiment}";
+        }
+
+        $lines[] = '人工客服会尽快联系你，也可以补充订单号和联系方式以加快处理。';
+
+        return $this->card('已转接人工客服', [
+            ['tag' => 'div', 'text' => ['tag' => 'lark_md', 'content' => implode("\n", $lines)]],
+        ], (string) ($result['answer'] ?? ''), 'orange');
+    }
+
+    /**
      * @param  array<int, array<string, mixed>>  $elements
      * @return array<string, mixed>
      */
-    private function card(string $title, array $elements, string $answer): array
+    private function card(string $title, array $elements, string $answer, string $template = 'blue'): array
     {
         if ($answer !== '') {
             $elements[] = ['tag' => 'hr'];
@@ -162,7 +193,7 @@ class FeishuCardBuilder
         return [
             'config' => ['wide_screen_mode' => true],
             'header' => [
-                'template' => 'blue',
+                'template' => $template,
                 'title' => ['tag' => 'plain_text', 'content' => $title],
             ],
             'elements' => $elements,

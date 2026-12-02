@@ -2,10 +2,10 @@
 
 namespace App\Jobs;
 
-use App\Agent\CustomerServiceAgent;
 use App\Agent\Integrations\CurrentStoreManager;
 use App\Agent\Integrations\FeishuCardBuilder;
 use App\Agent\Integrations\FeishuClient;
+use App\Agent\ServiceDesk;
 use App\Agent\ToolRegistry;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -42,14 +42,14 @@ class FeishuMessageJob implements ShouldQueue
     ) {}
 
     public function handle(
-        CustomerServiceAgent $agent,
+        ServiceDesk $desk,
         FeishuClient $client,
         FeishuCardBuilder $cards,
         ToolRegistry $tools,
         CurrentStoreManager $stores,
     ): void {
         try {
-            // CustomerServiceAgent 未绑定 storeManager，这里统一补一次默认站点注入
+            // 消息通道仍可能走 /order、/product 快速路径，这里统一补一次默认站点注入
             $stores->applyDefault($this->sessionId);
 
             if ($this->command !== null) {
@@ -59,16 +59,25 @@ class FeishuMessageJob implements ShouldQueue
             }
 
             $toolResults = [];
+            $handoff = false;
 
-            $answer = $agent->chat(
+            $result = $desk->handle(
                 $this->sessionId,
                 $this->input,
+                null,
                 function (string $name, string $arguments, array $result) use (&$toolResults): void {
                     $toolResults[$name] = $result;
                 },
+                null,
+                function () use (&$handoff): void {
+                    $handoff = true;
+                },
             );
 
-            $card = $cards->fromToolResults($toolResults, $answer);
+            $answer = $result['answer'];
+            $card = $handoff
+                ? $cards->handoffCard($result)
+                : $cards->fromToolResults($toolResults, $answer);
 
             if ($card !== null) {
                 $client->replyCard($this->messageId, $card);

@@ -2,7 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Agent\CustomerServiceAgent;
+use App\Agent\ServiceDesk;
 use App\Agent\SessionManager;
 use App\Http\Controllers\Controller;
 use App\Jobs\AgentChatJob;
@@ -19,7 +19,7 @@ class AgentChatController extends Controller
      * 默认同步执行并直接返回回答；传 async=true 时投递队列任务，
      * 立即返回 session_id，前端轮询 GET /api/agent/session/{id} 获取结果。
      */
-    public function chat(Request $request, CustomerServiceAgent $agent): JsonResponse
+    public function chat(Request $request, ServiceDesk $desk): JsonResponse
     {
         $data = $request->validate([
             'message' => ['required', 'string', 'max:2000'],
@@ -38,12 +38,15 @@ class AgentChatController extends Controller
             ], 202);
         }
 
-        $answer = $agent->chat($sessionId, $data['message']);
+        $result = $desk->handle($sessionId, $data['message']);
 
         return response()->json([
             'session_id' => $sessionId,
             'status' => 'completed',
-            'answer' => $answer,
+            'agent' => $result['agent'],
+            'sentiment' => $result['sentiment'],
+            'handoff' => $result['handoff'],
+            'answer' => $result['answer'],
         ]);
     }
 
@@ -67,9 +70,9 @@ class AgentChatController extends Controller
     /**
      * 清空会话历史与用户画像。
      */
-    public function destroy(string $session, CustomerServiceAgent $agent): Response
+    public function destroy(string $session, ServiceDesk $desk): Response
     {
-        $agent->reset($session);
+        $desk->reset($session);
 
         return response()->noContent();
     }

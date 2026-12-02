@@ -48,6 +48,7 @@ class AgentChatWebTest extends TestCase
         $content = $response->streamedContent();
 
         $this->assertStringContainsString('event: start', $content);
+        $this->assertStringContainsString('event: route', $content);
         $this->assertStringContainsString('event: token', $content);
         $this->assertStringContainsString('我是客服', $content);
         $this->assertStringContainsString('event: done', $content);

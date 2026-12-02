@@ -2,7 +2,7 @@
 
 namespace App\Jobs;
 
-use App\Agent\CustomerServiceAgent;
+use App\Agent\ServiceDesk;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -31,9 +31,9 @@ class AgentChatJob implements ShouldQueue
         public string $input,
     ) {}
 
-    public function handle(CustomerServiceAgent $agent): void
+    public function handle(ServiceDesk $desk): void
     {
-        $agent->chat($this->sessionId, $this->input);
+        $desk->handle($this->sessionId, $this->input);
     }
 
     public function failed(Throwable $e): void
