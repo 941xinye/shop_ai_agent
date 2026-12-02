@@ -32,7 +32,7 @@ class ContextCompressor
         ];
     }
 
-    public function summarize(array $messages, LLMClient $llm): array
+    public function summarize(array $messages, LLMClient $llm, int $keepRounds = 0): array
     {
         $system = isset($messages[0]) && ($messages[0]['role'] ?? null) === 'system'
             ? [$messages[0]]
@@ -43,11 +43,31 @@ class ContextCompressor
             return $messages;
         }
 
-        $summary = $llm->summarize(json_encode($history, JSON_UNESCAPED_UNICODE));
+        $splitAt = count($history);
+
+        if ($keepRounds > 0) {
+            $roundStarts = [];
+
+            foreach ($history as $index => $message) {
+                if (($message['role'] ?? null) === 'user') {
+                    $roundStarts[] = $index;
+                }
+            }
+
+            // 没有更早的轮次可压缩，保持原样，避免无意义地调用模型。
+            if (count($roundStarts) <= $keepRounds) {
+                return $messages;
+            }
+
+            $splitAt = $roundStarts[count($roundStarts) - $keepRounds];
+        }
+
+        $summary = $llm->summarize(json_encode(array_slice($history, 0, $splitAt), JSON_UNESCAPED_UNICODE));
 
         return [
             ...$system,
             ['role' => 'system', 'content' => '此前对话摘要：'.$summary],
+            ...array_slice($history, $splitAt),
         ];
     }
 }

@@ -10,7 +10,11 @@ return [
     'max_steps' => (int) env('LLM_MAX_STEPS', 6),
     'timeout' => (int) env('LLM_TIMEOUT', 20),
 
-    // 达到指定轮数后，仅保留 system prompt 和最近几轮完整对话
+    // 达到指定轮数后压缩上下文：truncate 只保留最近几轮，summarize 先用模型总结旧对话
     'compress_after_rounds' => (int) env('LLM_COMPRESS_AFTER_ROUNDS', 20),
     'keep_rounds' => (int) env('LLM_KEEP_ROUNDS', 6),
+    'compression_strategy' => env('LLM_COMPRESSION_STRATEGY', 'truncate'),
+
+    // 同一会话并发写入时，等待缓存锁的秒数；超时会抛 LockTimeoutException
+    'session_lock_wait' => (int) env('LLM_SESSION_LOCK_WAIT', 3),
 ];

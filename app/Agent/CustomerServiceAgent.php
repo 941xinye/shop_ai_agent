@@ -150,10 +150,21 @@ class CustomerServiceAgent
             return;
         }
 
-        $compressed = $this->compressor->truncate(
-            $this->messages,
-            config('agent.keep_rounds'),
-        );
+        $compressed = config('agent.compression_strategy') === 'summarize'
+            ? $this->compressor->summarize(
+                $this->messages,
+                $this->llm,
+                config('agent.keep_rounds'),
+            )
+            : $this->compressor->truncate(
+                $this->messages,
+                config('agent.keep_rounds'),
+            );
+
+        // 没有更早的历史可压缩时保持原样，避免无意义的会话重写。
+        if ($compressed === $this->messages) {
+            return;
+        }
 
         $this->sessions->reset($this->sessionId);
         $this->messages = [];

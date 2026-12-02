@@ -3,6 +3,7 @@
 namespace Tests\Unit\Agent;
 
 use App\Agent\SessionManager;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Tests\TestCase;
 
@@ -48,5 +49,33 @@ class SessionManagerTest extends TestCase
         $this->assertSame([
             ['role' => 'user', 'content' => 'B'],
         ], $sessions->getMessages('user-b'));
+    }
+
+    public function test_append_fails_fast_when_another_writer_holds_the_session_lock(): void
+    {
+        config()->set('agent.session_lock_wait', 0);
+
+        $lock = Cache::lock('agent:session-lock:user-a', 5);
+        $this->assertTrue($lock->get());
+
+        try {
+            $this->expectException(LockTimeoutException::class);
+            (new SessionManager)->append('user-a', ['role' => 'user', 'content' => '并发写入']);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function test_append_succeeds_after_the_session_lock_is_released(): void
+    {
+        $lock = Cache::lock('agent:session-lock:user-a', 5);
+        $this->assertTrue($lock->get());
+        $lock->release();
+
+        (new SessionManager)->append('user-a', ['role' => 'user', 'content' => '恢复写入']);
+
+        $this->assertSame([
+            ['role' => 'user', 'content' => '恢复写入'],
+        ], (new SessionManager)->getMessages('user-a'));
     }
 }
