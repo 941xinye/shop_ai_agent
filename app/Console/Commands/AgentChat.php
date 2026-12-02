@@ -19,10 +19,10 @@ class AgentChat extends Command
         $this->info('输入问题，exit 退出。试试：A1001 到哪了？电子品类能退吗？');
 
         while (true) {
-            // 不用 $this->ask()：Symfony 提问时会临时切换进程代码页，
-            // 项目路径含中文（电商AGENTS）时会导致随后 include 失败。
             $this->output->write('你: ');
-            $line = fgets(STDIN);
+            flush();
+
+            $line = $this->readLine();
 
             if ($line === false) {          // EOF / Ctrl+D
                 $this->newLine();
@@ -39,10 +39,15 @@ class AgentChat extends Command
                 break;
             }
 
+            $this->line('  [处理中...]');
+            flush();
+
+            $start = microtime(true);
+
             try {
                 $answer = $agent->chat($input, function (string $name, string $arguments, array $result): void {
                     $this->line(sprintf(
-                        '  <fg=gray>[tool] %s(%s) -> %s</>',
+                        '  [tool] %s(%s) -> %s',
                         $name,
                         $arguments,
                         json_encode($result, JSON_UNESCAPED_UNICODE),
@@ -54,9 +59,49 @@ class AgentChat extends Command
                 continue;
             }
 
+            $elapsed = round(microtime(true) - $start, 1);
             $this->line('助手: '.$answer);
+            $this->line(sprintf('  (耗时 %.1fs)', $elapsed));
         }
 
         return self::SUCCESS;
+    }
+
+    /**
+     * 读取一行输入，兼容 Windows 控制台中文。
+     *
+     * Windows 控制台代码页 65001 (UTF-8) 下，PHP 的 fgets(STDIN) 会把
+     * 中文字符读成 null 字节。先切到 GBK (936) 读取，再转回 UTF-8。
+     */
+    private function readLine(): string|false
+    {
+        // 管道模式（非交互式）直接读，不受代码页问题影响
+        if (stream_isatty(STDIN) === false) {
+            return fgets(STDIN);
+        }
+
+        if (PHP_OS_FAMILY !== 'Windows') {
+            return fgets(STDIN);
+        }
+
+        // Windows 交互式：切到 GBK 代码页读取
+        $prevCp = sapi_windows_cp_get('input');
+        sapi_windows_cp_set(936);
+
+        $line = fgets(STDIN);
+
+        // 恢复原代码页
+        sapi_windows_cp_set($prevCp);
+
+        if ($line === false) {
+            return false;
+        }
+
+        // 如果当前代码页是 UTF-8 (65001)，把读到的 GBK 转成 UTF-8
+        if ($prevCp === 65001) {
+            $line = mb_convert_encoding($line, 'UTF-8', 'GBK');
+        }
+
+        return $line;
     }
 }

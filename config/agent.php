@@ -8,5 +8,5 @@ return [
 
     // 单轮对话最多循环几次，防止模型反复调工具
     'max_steps' => (int) env('LLM_MAX_STEPS', 6),
-    'timeout' => (int) env('LLM_TIMEOUT', 60),
+    'timeout' => (int) env('LLM_TIMEOUT', 20),
 ];
