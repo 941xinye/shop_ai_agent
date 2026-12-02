@@ -68,6 +68,23 @@ class ToolRegistryTest extends TestCase
         $this->assertSame(['query_order', 'search_knowledge'], $names);
     }
 
+    public function test_all_tool_parameters_export_properties_as_a_json_object(): void
+    {
+        foreach (app(ToolRegistry::class)->definitions() as $definition) {
+            $name = $definition['function']['name'];
+
+            $parameters = json_decode(
+                json_encode($definition['function']['parameters'], JSON_THROW_ON_ERROR),
+            );
+
+            $this->assertInstanceOf(
+                \stdClass::class,
+                $parameters->properties,
+                "[{$name}] parameters.properties 必须以 JSON 对象发送给模型，空参数应为 {}。",
+            );
+        }
+    }
+
     public function test_application_registers_all_business_tools(): void
     {
         if (! class_exists(ToolRegistry::class)) {

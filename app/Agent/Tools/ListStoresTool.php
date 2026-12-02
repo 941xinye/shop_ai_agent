@@ -29,7 +29,8 @@ class ListStoresTool implements ContextAwareToolInterface, ToolInterface
     {
         return [
             'type' => 'object',
-            'properties' => [],
+            // 无参数工具必须序列化成 {}，否则模型接口会报 properties 不是 object
+            'properties' => (object) [],
             'required' => [],
         ];
     }
