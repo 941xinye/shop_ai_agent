@@ -8,6 +8,7 @@ use App\Agent\LLMClient;
 use App\Agent\SessionManager;
 use App\Agent\ToolRegistry;
 use App\Agent\Tools\ToolInterface;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -15,6 +16,8 @@ use Tests\TestCase;
 
 class CustomerServiceAgentToolTest extends TestCase
 {
+    use RefreshDatabase;
+
     public function test_agent_uses_only_tools_from_the_injected_registry(): void
     {
         Cache::flush();

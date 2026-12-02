@@ -53,6 +53,60 @@ In order to ensure that the Laravel community is welcoming to all, please review
 
 If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
 
+## Agent API（Phase 4）
+
+启动 Web 服务与队列 worker：
+
+```bash
+php artisan serve
+php artisan queue:work
+```
+
+**同步对话**（直接返回回答）：
+
+```bash
+curl -X POST http://localhost:8000/api/agent/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"A1001 到哪了？","session_id":"demo"}'
+```
+
+响应：
+
+```json
+{"session_id":"demo","status":"completed","answer":"..."}
+```
+
+**异步对话**（立即返回 202，由队列执行，前端轮询历史接口）：
+
+```bash
+curl -X POST http://localhost:8000/api/agent/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"A1001 到哪了？","session_id":"demo","async":true}'
+```
+
+响应：
+
+```json
+{"session_id":"demo","status":"queued"}
+```
+
+**获取历史 / 轮询结果**：
+
+```bash
+curl http://localhost:8000/api/agent/session/demo
+```
+
+**清除会话**：
+
+```bash
+curl -X DELETE http://localhost:8000/api/agent/session/demo
+```
+
+监控数据：
+
+- `storage/logs/agent-*.log`：LLM 调用耗时、prompt/completion tokens、失败信息、最大步数命中
+- `tool_calls_log` 表：每次工具调用的参数、结果、耗时和成功状态
+
 ## License
 
 The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).

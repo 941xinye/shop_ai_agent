@@ -65,6 +65,15 @@ return [
             'replace_placeholders' => true,
         ],
 
+        // Phase 4：Agent 专属日志（LLM token 用量、工具耗时、队列失败等）
+        'agent' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/agent.log'),
+            'level' => env('LOG_LEVEL', 'debug'),
+            'max_files' => env('AGENT_LOG_DAYS', 14),
+            'replace_placeholders' => true,
+        ],
+
         'daily' => [
             'driver' => 'daily',
             'path' => storage_path('logs/laravel.log'),

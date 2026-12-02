@@ -8,6 +8,7 @@ use App\Agent\LLMClient;
 use App\Agent\SessionManager;
 use App\Agent\ToolRegistry;
 use App\Agent\UserProfileManager;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -15,6 +16,8 @@ use Tests\TestCase;
 
 class CustomerServiceAgentProfileTest extends TestCase
 {
+    use RefreshDatabase;
+
     protected function setUp(): void
     {
         parent::setUp();

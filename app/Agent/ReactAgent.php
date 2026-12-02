@@ -116,6 +116,7 @@ class ReactAgent
             $onToken,
             $onToolCall,
             fn (array $message) => $this->appendMessage($message),
+            $this->sessionId,
         );
     }
 

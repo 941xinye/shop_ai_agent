@@ -7,6 +7,7 @@ use App\Agent\CustomerServiceAgent;
 use App\Agent\LLMClient;
 use App\Agent\SessionManager;
 use App\Agent\ToolRegistry;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -14,6 +15,8 @@ use Tests\TestCase;
 
 class CustomerServiceAgentCompressionTest extends TestCase
 {
+    use RefreshDatabase;
+
     public function test_twentieth_round_is_truncated_to_the_configured_budget(): void
     {
         Cache::flush();

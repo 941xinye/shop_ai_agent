@@ -3,6 +3,7 @@
 namespace App\Agent;
 
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use JsonException;
 use RuntimeException;
 
@@ -107,20 +108,29 @@ class LLMClient
      */
     private function send(array $payload): array
     {
+        $startedAt = microtime(true);
+
         $response = Http::withToken(config('agent.api_key'))
             ->timeout(config('agent.timeout'))
             ->acceptJson()
             ->post($this->endpoint(), $payload);
 
         if ($response->failed()) {
+            $this->logFailure($payload, $response->status(), $response->body(), $startedAt);
+
             throw new RuntimeException('模型调用失败：'.$response->status().' '.$response->body());
         }
 
         $data = $response->json();
 
         if (! is_array($data) || empty($data['choices'])) {
+            $this->logFailure($payload, $response->status(), $response->body(), $startedAt);
+
             throw new RuntimeException('模型返回空 choices：'.$response->body());
         }
+
+        // 记录 token 用量，便于评估成本和上下文压缩效果
+        $this->logUsage($payload, $data, $startedAt);
 
         return $data;
     }
@@ -134,6 +144,8 @@ class LLMClient
      */
     private function streamChat(array $payload, callable $onToken): array
     {
+        $startedAt = microtime(true);
+
         $response = Http::withToken(config('agent.api_key'))
             // 流式不设总超时，改为「多久没收到新数据就断开」，避免长回答被总时长截断
             ->timeout(0)
@@ -142,6 +154,8 @@ class LLMClient
             ->post($this->endpoint(), [...$payload, 'stream' => true]);
 
         if ($response->failed()) {
+            $this->logFailure($payload, $response->status(), $response->body(), $startedAt, true);
+
             throw new RuntimeException('模型调用失败：'.$response->status().' '.$response->body());
         }
 
@@ -149,27 +163,70 @@ class LLMClient
         $buffer = '';
         $content = '';
         $toolCalls = [];
+        $done = false;
 
-        while (! $body->eof()) {
+        while (! $body->eof() && ! $done) {
             $buffer .= $body->read(1024);
 
             while (($newline = strpos($buffer, "\n")) !== false) {
                 $line = trim(substr($buffer, 0, $newline));
                 $buffer = substr($buffer, $newline + 1);
 
-                // [DONE] 之后不会再有有效数据，直接返回已拼好的 message
+                // [DONE] 之后不会再有有效数据，停止读取
                 if ($this->consumeStreamLine($line, $content, $toolCalls, $onToken)) {
-                    return $this->buildStreamedMessage($content, $toolCalls);
+                    $done = true;
+                    break;
                 }
             }
         }
 
         // 最后一行可能没有换行符，补一次解析
-        if (trim($buffer) !== '') {
+        if (! $done && trim($buffer) !== '') {
             $this->consumeStreamLine(trim($buffer), $content, $toolCalls, $onToken);
         }
 
+        // 流式响应通常不带 usage，这里记录耗时和输出规模，用量以非流式调用为准
+        Log::channel('agent')->info('llm_call', [
+            'model' => $payload['model'] ?? null,
+            'stream' => true,
+            'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+            'content_chars' => mb_strlen($content),
+            'tool_calls' => count($toolCalls),
+        ]);
+
         return $this->buildStreamedMessage($content, $toolCalls);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $data
+     */
+    private function logUsage(array $payload, array $data, float $startedAt): void
+    {
+        $usage = is_array($data['usage'] ?? null) ? $data['usage'] : [];
+
+        Log::channel('agent')->info('llm_call', [
+            'model' => $payload['model'] ?? null,
+            'stream' => false,
+            'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+            'prompt_tokens' => $usage['prompt_tokens'] ?? null,
+            'completion_tokens' => $usage['completion_tokens'] ?? null,
+            'total_tokens' => $usage['total_tokens'] ?? null,
+        ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function logFailure(array $payload, int $status, string $body, float $startedAt, bool $stream = false): void
+    {
+        Log::channel('agent')->error('llm_call_failed', [
+            'model' => $payload['model'] ?? null,
+            'stream' => $stream,
+            'status' => $status,
+            'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+            'body' => mb_substr($body, 0, 500),
+        ]);
     }
 
     /**

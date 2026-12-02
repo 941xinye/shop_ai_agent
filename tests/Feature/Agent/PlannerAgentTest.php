@@ -7,12 +7,15 @@ use App\Agent\PlannerAgent;
 use App\Agent\ToolRegistry;
 use App\Agent\Tools\QueryOrderTool;
 use App\Agent\Tools\SearchProductTool;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class PlannerAgentTest extends TestCase
 {
+    use RefreshDatabase;
+
     public function test_it_plans_steps_executes_tools_and_summarizes(): void
     {
         $requests = [];

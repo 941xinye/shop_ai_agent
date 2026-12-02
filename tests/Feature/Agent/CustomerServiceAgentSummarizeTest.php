@@ -7,12 +7,15 @@ use App\Agent\CustomerServiceAgent;
 use App\Agent\LLMClient;
 use App\Agent\SessionManager;
 use App\Agent\ToolRegistry;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Mockery;
 use Tests\TestCase;
 
 class CustomerServiceAgentSummarizeTest extends TestCase
 {
+    use RefreshDatabase;
+
     public function test_summarize_strategy_is_used_and_recent_rounds_are_kept(): void
     {
         Cache::flush();

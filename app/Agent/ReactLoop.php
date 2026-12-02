@@ -2,6 +2,7 @@
 
 namespace App\Agent;
 
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 use Throwable;
 
@@ -13,13 +14,21 @@ use Throwable;
  */
 class ReactLoop
 {
-    public function __construct(private LLMClient $llm) {}
+    private ToolCallLogger $toolLogs;
+
+    public function __construct(
+        private LLMClient $llm,
+        ?ToolCallLogger $toolLogs = null,
+    ) {
+        $this->toolLogs = $toolLogs ?? new ToolCallLogger;
+    }
 
     /**
      * @param  array<int, array<string, mixed>>  $messages  已包含 system / user 的初始上下文
      * @param  (callable(string): void)|null  $onToken  模型每吐出一个文本片段时回调
      * @param  (callable(string, string, array): void)|null  $onToolCall  每次工具执行后回调
      * @param  (callable(array<string, mixed>): void)|null  $onMessage  每产生一条新消息时回调（用于持久化）
+     * @param  string|null  $sessionId  用于工具调用日志归属；Planner 等无会话场景可为空
      * @return string 模型的最终回答
      */
     public function run(
@@ -28,6 +37,7 @@ class ReactLoop
         ?callable $onToken = null,
         ?callable $onToolCall = null,
         ?callable $onMessage = null,
+        ?string $sessionId = null,
     ): string {
         // max_steps 是保险丝：防止模型陷入「调工具 -> 再调 -> ...」的死循环
         $maxSteps = (int) config('agent.max_steps');
@@ -62,7 +72,13 @@ class ReactLoop
                 $name = $call['function']['name'] ?? '';
                 // arguments 是 JSON 字符串（不是数组），例如 "{\"order_id\":\"A1001\"}"
                 $arguments = $call['function']['arguments'] ?? '{}';
+
+                $startedAt = microtime(true);
                 $result = $this->runTool($tools, $name, $arguments);
+                $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
+
+                // 落库用于分析慢工具和调用成功率，失败不影响主流程
+                $this->toolLogs->record($sessionId, $name, $arguments, $result, $durationMs);
 
                 $onToolCall?->__invoke($name, $arguments, $result);
 
@@ -77,6 +93,13 @@ class ReactLoop
         }
 
         // 超过 max_steps 仍未收敛，直接中止，避免无限循环拖垮服务
+        // 命中率是重要信号：过高说明规划或工具设计有问题，而不是模型能力不足
+        Log::channel('agent')->warning('max_steps_reached', [
+            'session_id' => $sessionId,
+            'max_steps' => $maxSteps,
+            'message_count' => count($messages),
+        ]);
+
         $answer = '超过最大步数，已中止。';
         $onMessage?->__invoke(['role' => 'assistant', 'content' => $answer]);
 
