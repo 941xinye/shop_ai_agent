@@ -50,14 +50,14 @@ class FeishuCardBuilder
 
         $elements = [];
 
-        foreach (array_slice($products, 0, 5) as $index => $product) {
+        foreach (array_slice($products, 0, 5) as $product) {
             $elements[] = [
                 'tag' => 'div',
                 'text' => [
                     'tag' => 'lark_md',
                     'content' => sprintf(
-                        "**%d. %s**\nSKU：%s　价格：%s　库存：%s",
-                        $index + 1,
+                        "**%s. %s**\nSKU：%s　价格：%s　库存：%s",
+                        (string) ($product['id'] ?? '-'),
                         (string) ($product['name'] ?? '未命名商品'),
                         (string) ($product['sku'] ?? '-'),
                         $this->money($product['price'] ?? null, (string) ($product['currency'] ?? 'USD')),

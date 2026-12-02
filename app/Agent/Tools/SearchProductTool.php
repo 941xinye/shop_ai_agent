@@ -17,7 +17,7 @@ class SearchProductTool implements ContextAwareToolInterface, ToolInterface
 
     public function description(): string
     {
-        return '按关键字搜索独立站商品，返回匹配商品的 SKU、名称、品类、价格和库存。用户想找商品时调用。';
+        return '按关键字搜索独立站商品，返回匹配商品的 ID、SKU、名称、品类、价格和库存。id 为商品编号，展示列表时编号列直接使用该值。用户想找商品时调用。';
     }
 
     public function parameters(): array

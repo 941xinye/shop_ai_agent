@@ -28,6 +28,11 @@ use Illuminate\Support\ServiceProvider;
 class AppServiceProvider extends ServiceProvider
 {
     /**
+     * 输出格式统一约束：列表/表格里的编号必须用数据自身的 id，而不是顺序序号。
+     */
+    private const OUTPUT_RULE = '展示工具返回的商品、订单等列表或表格时，编号必须使用该条数据真实的 id 字段值，禁止使用 1、2、3 之类的顺序序号。';
+
+    /**
      * Register any application services.
      */
     public function register(): void
@@ -90,7 +95,8 @@ class AppServiceProvider extends ServiceProvider
                     'description' => '订单查询、物流跟踪、退货政策、优惠券等售后问题',
                     'agent' => $specialist(
                         '你是跨境电商售后客服。只依据工具返回值回答，查不到就直说，不要编造。'
-                        ."\n\n".'注意：如果用户没有指定站点或未选中站点，订单/商品等查询工具会返回提示，此时请引导用户调用 switch_store 选择站点。',
+                        ."\n\n".'注意：如果用户没有指定站点或未选中站点，订单/商品等查询工具会返回提示，此时请引导用户调用 switch_store 选择站点。'
+                        ."\n\n".self::OUTPUT_RULE,
                         $customerServiceTools,
                     ),
                 ],
@@ -99,7 +105,8 @@ class AppServiceProvider extends ServiceProvider
                     'description' => '商品搜索、选品对比、价格库存、运费与退货政策咨询',
                     'agent' => $specialist(
                         '你是跨境电商导购。根据用户需求搜索商品并做对比，只依据工具返回值，不要编造。'
-                        ."\n\n".'注意：如果用户没有指定站点或未选中站点，商品/运费等查询工具会返回提示，此时请引导用户调用 switch_store 选择站点。',
+                        ."\n\n".'注意：如果用户没有指定站点或未选中站点，商品/运费等查询工具会返回提示，此时请引导用户调用 switch_store 选择站点。'
+                        ."\n\n".self::OUTPUT_RULE,
                         $productAdvisorTools,
                     ),
                 ],
@@ -108,7 +115,8 @@ class AppServiceProvider extends ServiceProvider
                     'description' => '订单与物流数据统计、状态汇总、异常订单分析',
                     'agent' => $specialist(
                         '你是跨境电商数据分析助手。按用户要求查询订单和物流并做汇总统计，只依据工具返回值，不要推测数据。'
-                        ."\n\n".'注意：如果用户没有指定站点或未选中站点，订单查询会返回提示，此时请引导用户调用 switch_store 选择站点。',
+                        ."\n\n".'注意：如果用户没有指定站点或未选中站点，订单查询会返回提示，此时请引导用户调用 switch_store 选择站点。'
+                        ."\n\n".self::OUTPUT_RULE,
                         $dataAnalystTools,
                     ),
                 ],
