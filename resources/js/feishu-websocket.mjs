@@ -134,6 +134,7 @@ function startSidecar() {
         throw new Error('FEISHU_APP_ID and FEISHU_APP_SECRET are required.');
     }
 
+    const readyTimeoutMs = Number(process.env.FEISHU_WS_READY_TIMEOUT_MS) || 15000;
     const logger = createLogger();
     const bridge = createBridge((line) => process.stdout.write(line));
     const eventDispatcher = new Lark.EventDispatcher({
@@ -141,13 +142,18 @@ function startSidecar() {
         loggerLevel: Lark.LoggerLevel.info,
     }).register(createHandlers(bridge));
 
+    let readyTimer;
+
     const client = new FeishuWSClient({
         appId,
         appSecret,
         domain: process.env.FEISHU_BASE_URL || undefined,
         logger,
         loggerLevel: Lark.LoggerLevel.info,
-        onReady: () => logger.info('Feishu WebSocket connected.'),
+        onReady: () => {
+            clearTimeout(readyTimer);
+            logger.info('Feishu WebSocket connected.');
+        },
         onReconnecting: () => logger.warn('Feishu WebSocket reconnecting.'),
         onReconnected: () => logger.info('Feishu WebSocket reconnected.'),
         onError: (error) => {
@@ -155,6 +161,11 @@ function startSidecar() {
             process.exit(1);
         },
     });
+
+    readyTimer = setTimeout(() => {
+        logger.error(`Feishu WebSocket did not connect within ${readyTimeoutMs}ms.`);
+        process.exit(1);
+    }, readyTimeoutMs);
 
     const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
     input.on('line', (line) => {

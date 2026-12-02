@@ -132,15 +132,11 @@ TEXT;
      */
     public function handleCardAction(array $payload): array
     {
-        try {
-            $header = $payload['header'] ?? [];
+        $header = $payload['header'] ?? [];
 
+        try {
             if (($header['event_type'] ?? '') !== 'card.action.trigger') {
                 return $this->toast('info', '暂不支持该事件');
-            }
-
-            if (! $this->claimEvent($header)) {
-                return $this->toast('info', '该操作已处理');
             }
 
             $event = $payload['event'] ?? [];
@@ -151,6 +147,10 @@ TEXT;
                 return $this->toast('info', '暂不支持该操作');
             }
 
+            if (! $this->claimEvent($header)) {
+                return $this->toast('info', '该操作已处理');
+            }
+
             $chatId = (string) ($event['context']['open_chat_id'] ?? '');
             $messageId = (string) ($event['context']['open_message_id'] ?? '');
             $userId = (string) ($event['operator']['open_id'] ?? 'unknown');
@@ -159,6 +159,10 @@ TEXT;
 
             return $this->toast('info', '正在处理，请稍候…');
         } catch (Throwable $e) {
+            if (is_array($header)) {
+                $this->releaseEvent($header);
+            }
+
             Log::channel('agent')->error('feishu_handle_card_failed', [
                 'error' => $e->getMessage(),
             ]);

@@ -176,6 +176,51 @@ class FeishuListenProcessTest extends TestCase
         $this->assertStringContainsString('飞书长连接进程已退出（code: 0）', $output);
     }
 
+    public function test_invalid_app_id_format_fails_before_starting_the_sidecar(): void
+    {
+        $process = new Process(
+            [PHP_BINARY, base_path('artisan'), 'feishu:listen'],
+            base_path(),
+            [
+                'FEISHU_EVENT_MODE' => 'websocket',
+                'FEISHU_APP_ID' => 'cli_test',
+                'FEISHU_APP_SECRET' => 'test-secret',
+                'FEISHU_WS_NODE_BINARY' => PHP_BINARY,
+            ],
+        );
+        $process->setTimeout(30);
+        $process->run();
+
+        $output = $process->getOutput().$process->getErrorOutput();
+
+        $this->assertSame(Command::FAILURE, $process->getExitCode(), $output);
+        $this->assertStringContainsString('FEISHU_APP_ID', $output);
+        $this->assertStringContainsString('格式', $output);
+    }
+
+    public function test_listener_with_real_node_exits_failure_when_connection_fails(): void
+    {
+        $process = new Process(
+            [PHP_BINARY, base_path('artisan'), 'feishu:listen'],
+            base_path(),
+            [
+                'FEISHU_EVENT_MODE' => 'websocket',
+                'FEISHU_APP_ID' => 'cli_ab854af73eb81d17',
+                'FEISHU_APP_SECRET' => 'test-secret',
+                // 本地拒绝连接，覆盖真实 Node 启动与连接失败路径
+                'FEISHU_BASE_URL' => 'http://127.0.0.1:1',
+                'FEISHU_WS_READY_TIMEOUT_MS' => '800',
+            ],
+        );
+        $process->setTimeout(30);
+        $process->run();
+
+        $output = $process->getOutput().$process->getErrorOutput();
+
+        $this->assertSame(Command::FAILURE, $process->getExitCode(), $output);
+        $this->assertStringContainsString('飞书长连接进程已退出（code: 1）', $output);
+    }
+
     /**
      * @param  array<int, array<string, mixed>>  $requests
      * @return array{0: Process, 1: InputStream, 2: Process, 3: InputStream}

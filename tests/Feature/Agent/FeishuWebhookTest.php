@@ -8,6 +8,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
@@ -217,6 +218,18 @@ class FeishuWebhookTest extends TestCase
         config(['services.feishu.event_mode' => 'websocket']);
 
         $this->postJson('/webhook/feishu/card', [])->assertNotFound();
+    }
+
+    public function test_invalid_event_mode_returns_404_and_logs_a_warning(): void
+    {
+        config(['services.feishu.event_mode' => 'WebSocket']);
+
+        Log::shouldReceive('channel')->with('agent')->andReturnSelf();
+        Log::shouldReceive('warning')
+            ->once()
+            ->with('feishu_invalid_event_mode', ['mode' => 'WebSocket']);
+
+        $this->postJson('/webhook/feishu', [])->assertNotFound();
     }
 
     /**

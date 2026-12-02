@@ -180,6 +180,104 @@ class FeishuListenTest extends TestCase
         $supervisor->run();
     }
 
+    public function test_invalid_event_mode_is_rejected_with_a_clear_message(): void
+    {
+        config([
+            'services.feishu.event_mode' => 'WebSocket',
+            'services.feishu.app_id' => 'cli_ab854af73eb81d17',
+            'services.feishu.app_secret' => 'secret',
+        ]);
+
+        $this->artisan('feishu:listen')
+            ->expectsOutput('FEISHU_EVENT_MODE 仅支持 webhook 或 websocket，当前值：[WebSocket]。')
+            ->assertExitCode(Command::FAILURE);
+    }
+
+    public function test_message_backlog_is_capped_and_rejected_with_an_error(): void
+    {
+        $requests = [];
+
+        for ($i = 1; $i <= FeishuWebSocketSupervisor::MAX_PENDING_MESSAGES + 1; $i++) {
+            $requests[] = [
+                'id' => "message-{$i}",
+                'data' => ['event_id' => "evt-{$i}", 'event_type' => 'im.message.receive_v1'],
+            ];
+        }
+
+        $lines = implode('', array_map(
+            fn (array $request): string => json_encode($request, JSON_THROW_ON_ERROR)."\n",
+            $requests,
+        ));
+
+        $sidecar = new FeishuListenFakeProcess;
+        $sidecar->runningStates = [true, false];
+        $sidecar->outputs = [$lines];
+
+        $worker = new FeishuListenFakeProcess;
+        $worker->runningStates = [true, true];
+
+        $sidecarInput = new FeishuListenRecordingInputStream;
+        $workerInput = new FeishuListenRecordingInputStream;
+
+        $supervisor = new FeishuWebSocketSupervisor(
+            $sidecar,
+            $worker,
+            $sidecarInput,
+            $workerInput,
+            new FeishuWebSocketResponder($this->createMock(FeishuWebSocketHandler::class)),
+        );
+
+        try {
+            $supervisor->run();
+            $this->fail('The supervisor must stop when the sidecar exits.');
+        } catch (RuntimeException) {
+            // The fake sidecar shutdown ends this finite test run.
+        }
+
+        $this->assertCount(FeishuWebSocketSupervisor::MAX_PENDING_MESSAGES, $workerInput->writes);
+        $this->assertCount(1, $sidecarInput->writes);
+
+        $rejected = json_decode($sidecarInput->writes[0], true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame('message-'.(FeishuWebSocketSupervisor::MAX_PENDING_MESSAGES + 1), $rejected['id']);
+        $this->assertFalse($rejected['ok']);
+    }
+
+    public function test_route_failures_do_not_stop_the_supervisor_loop(): void
+    {
+        $card = [
+            'id' => 'card-1',
+            'data' => ['event_id' => 'evt-card', 'event_type' => 'card.action.trigger'],
+        ];
+
+        $sidecar = new FeishuListenFakeProcess;
+        $sidecar->runningStates = [true, false];
+        $sidecar->outputs = [json_encode($card, JSON_THROW_ON_ERROR)."\n"];
+
+        $worker = new FeishuListenFakeProcess;
+        $worker->runningStates = [true, true];
+
+        $sidecarInput = new FeishuListenRecordingInputStream;
+        $sidecarInput->failOnWrite = true;
+
+        $handler = $this->createMock(FeishuWebSocketHandler::class);
+        $handler->method('handle')->willReturn(['toast' => ['type' => 'info', 'content' => 'ok']]);
+
+        $supervisor = new FeishuWebSocketSupervisor(
+            $sidecar,
+            $worker,
+            $sidecarInput,
+            new FeishuListenRecordingInputStream,
+            new FeishuWebSocketResponder($handler),
+        );
+
+        try {
+            $supervisor->run();
+            $this->fail('The supervisor must still fail when the sidecar exits.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('飞书长连接进程已退出（code: 0）。', $e->getMessage());
+        }
+    }
+
     public function test_worker_command_returns_card_toast_as_ndjson(): void
     {
         $request = json_encode([
@@ -277,8 +375,14 @@ class FeishuListenRecordingInputStream extends InputStream
     /** @var array<int, string> */
     public array $writes = [];
 
+    public bool $failOnWrite = false;
+
     public function write(mixed $input): void
     {
+        if ($this->failOnWrite) {
+            throw new RuntimeException('Sidecar stdin is closed.');
+        }
+
         $this->writes[] = $input;
     }
 }

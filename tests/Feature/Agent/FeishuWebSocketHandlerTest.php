@@ -107,6 +107,42 @@ class FeishuWebSocketHandlerTest extends TestCase
         $this->handler()->handle($data);
     }
 
+    public function test_failed_card_action_releases_the_event_and_can_be_retried(): void
+    {
+        $data = $this->cardData('evt-card-retry');
+        $broken = $data;
+        $broken['context'] = ['open_chat_id' => new \stdClass, 'open_message_id' => 'om_msg'];
+
+        $result = $this->handler()->handle($broken);
+
+        $this->assertSame([
+            'toast' => ['type' => 'error', 'content' => '处理失败，请稍后再试'],
+        ], $result);
+        Queue::assertNothingPushed();
+
+        $this->assertSame([
+            'toast' => ['type' => 'info', 'content' => '正在处理，请稍候…'],
+        ], $this->handler()->handle($data));
+        Queue::assertPushed(FeishuMessageJob::class, 1);
+    }
+
+    public function test_card_without_query_does_not_consume_the_event_id(): void
+    {
+        $data = $this->cardData('evt-card-empty');
+        $data['action'] = ['value' => []];
+
+        $this->assertSame([
+            'toast' => ['type' => 'info', 'content' => '暂不支持该操作'],
+        ], $this->handler()->handle($data));
+
+        $data['action'] = ['value' => ['query' => 'A1001 到哪了']];
+
+        $this->assertSame([
+            'toast' => ['type' => 'info', 'content' => '正在处理，请稍候…'],
+        ], $this->handler()->handle($data));
+        Queue::assertPushed(FeishuMessageJob::class, 1);
+    }
+
     public function test_unknown_event_type_is_rejected(): void
     {
         $this->expectException(InvalidArgumentException::class);
@@ -117,6 +153,27 @@ class FeishuWebSocketHandlerTest extends TestCase
     private function handler(): FeishuWebSocketHandler
     {
         return app(FeishuWebSocketHandler::class);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function cardData(string $eventId): array
+    {
+        return [
+            'event_id' => $eventId,
+            'event_type' => 'card.action.trigger',
+            'token' => 'verify-token',
+            'create_time' => '1700000000000',
+            'tenant_key' => 'tenant-key',
+            'app_id' => 'cli_test',
+            'action' => ['value' => ['query' => 'A1001 到哪了']],
+            'context' => [
+                'open_chat_id' => 'oc_chat',
+                'open_message_id' => 'om_msg',
+            ],
+            'operator' => ['open_id' => 'ou_user'],
+        ];
     }
 
     /**

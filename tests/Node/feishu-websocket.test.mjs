@@ -1,9 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import * as Lark from '@larksuiteoapi/node-sdk';
 
 import { createBridge, createHandlers, FeishuWSClient } from '../../resources/js/feishu-websocket.mjs';
+
+const sidecarPath = fileURLToPath(new URL('../../resources/js/feishu-websocket.mjs', import.meta.url));
+
+test('sidecar exits non-zero when the websocket never becomes ready', async () => {
+    const child = spawn(process.execPath, [sidecarPath], {
+        env: {
+            ...process.env,
+            FEISHU_APP_ID: 'cli_test',
+            FEISHU_APP_SECRET: 'secret',
+            FEISHU_WS_READY_TIMEOUT_MS: '300',
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+        stderr += chunk;
+    });
+
+    const exitCode = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            child.kill();
+            reject(new Error('sidecar did not exit in time'));
+        }, 8000);
+
+        child.on('exit', (code) => {
+            clearTimeout(timer);
+            resolve(code);
+        });
+    });
+
+    assert.equal(exitCode, 1);
+    assert.match(stderr, /did not connect/);
+});
 
 test('bridge correlates responses by request id', async () => {
     const requests = [];

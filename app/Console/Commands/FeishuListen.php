@@ -18,7 +18,15 @@ class FeishuListen extends Command
 {
     public function handle(FeishuWebSocketResponder $responder): int
     {
-        if (config('services.feishu.event_mode') !== 'websocket') {
+        $mode = (string) config('services.feishu.event_mode', '');
+
+        if (! in_array($mode, ['webhook', 'websocket'], true)) {
+            $this->error("FEISHU_EVENT_MODE 仅支持 webhook 或 websocket，当前值：[{$mode}]。");
+
+            return self::FAILURE;
+        }
+
+        if ($mode !== 'websocket') {
             $this->error('仅 FEISHU_EVENT_MODE=websocket 时可启动飞书长连接监听。');
 
             return self::FAILURE;
@@ -33,6 +41,12 @@ class FeishuListen extends Command
             return self::FAILURE;
         }
 
+        if (preg_match('/^cli_[0-9a-fA-F]{16}$/', $appId) !== 1) {
+            $this->error('FEISHU_APP_ID 格式不正确，应为 cli_ 加 16 位十六进制字符。');
+
+            return self::FAILURE;
+        }
+
         $sidecarInput = new InputStream;
         $workerInput = new InputStream;
         $sidecar = new Process(
@@ -42,6 +56,7 @@ class FeishuListen extends Command
                 'FEISHU_APP_ID' => $appId,
                 'FEISHU_APP_SECRET' => $appSecret,
                 'FEISHU_BASE_URL' => (string) config('services.feishu.base_url', ''),
+                'FEISHU_WS_READY_TIMEOUT_MS' => (string) config('services.feishu.ws_ready_timeout_ms', 15000),
             ],
         );
         $sidecar->setInput($sidecarInput);

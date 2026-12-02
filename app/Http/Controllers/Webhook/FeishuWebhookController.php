@@ -21,7 +21,7 @@ class FeishuWebhookController extends Controller
 {
     public function __invoke(Request $request, FeishuEventDecryptor $decryptor, FeishuBot $bot): JsonResponse
     {
-        abort_unless(config('services.feishu.event_mode') === 'webhook', 404);
+        $this->abortUnlessWebhookMode();
 
         $payload = $this->resolvePayload($request, $decryptor);
 
@@ -48,7 +48,7 @@ class FeishuWebhookController extends Controller
      */
     public function card(Request $request, FeishuEventDecryptor $decryptor, FeishuBot $bot): JsonResponse
     {
-        abort_unless(config('services.feishu.event_mode') === 'webhook', 404);
+        $this->abortUnlessWebhookMode();
 
         $payload = $this->resolvePayload($request, $decryptor);
 
@@ -61,6 +61,26 @@ class FeishuWebhookController extends Controller
         }
 
         return response()->json($bot->handleCardAction($payload));
+    }
+
+    /**
+     * 非 webhook 模式直接 404；配置值非法时额外记录告警，避免静默双禁用。
+     */
+    private function abortUnlessWebhookMode(): void
+    {
+        $mode = config('services.feishu.event_mode');
+
+        if ($mode === 'webhook') {
+            return;
+        }
+
+        if (! in_array($mode, ['webhook', 'websocket'], true)) {
+            Log::channel('agent')->warning('feishu_invalid_event_mode', [
+                'mode' => $mode,
+            ]);
+        }
+
+        abort(404);
     }
 
     /**
