@@ -27,6 +27,8 @@ use Throwable;
  */
 class CustomerServiceAgent
 {
+    private const SYSTEM_PROMPT = '你是跨境电商客服助手。只依据工具返回值回答，查不到就直说，不要编造。';
+
     // =====================================================================
     // 会话状态
     // =====================================================================
@@ -41,7 +43,10 @@ class CustomerServiceAgent
         private ContextCompressor $compressor,
         private ToolRegistry $tools,
         private LLMClient $llm,
-    ) {}
+        private ?UserProfileManager $profiles = null,
+    ) {
+        $this->profiles ??= new UserProfileManager;
+    }
 
     /**
      * 多轮对话：把用户输入追加进上下文，然后跑 ReAct 循环直到模型给出最终回答。
@@ -51,6 +56,26 @@ class CustomerServiceAgent
      */
     public function chat(string $sessionId, string $input, ?callable $onToolCall = null): string
     {
+        return $this->converse($sessionId, $input, null, $onToolCall);
+    }
+
+    /**
+     * 流式对话：模型每吐出一个片段就回调 $onToken，CLI / SSE 可以边生成边显示。
+     *
+     * @param  callable(string): void  $onToken
+     * @param  (callable(string, string, array): void)|null  $onToolCall
+     */
+    public function chatStream(string $sessionId, string $input, callable $onToken, ?callable $onToolCall = null): string
+    {
+        return $this->converse($sessionId, $input, $onToken, $onToolCall);
+    }
+
+    /**
+     * @param  (callable(string): void)|null  $onToken
+     * @param  (callable(string, string, array): void)|null  $onToolCall
+     */
+    private function converse(string $sessionId, string $input, ?callable $onToken, ?callable $onToolCall): string
+    {
         $this->sessionId = $sessionId;
         $this->messages = $this->sessions->getMessages($sessionId);
 
@@ -58,7 +83,7 @@ class CustomerServiceAgent
         if ($this->messages === []) {
             $this->appendMessage([
                 'role' => 'system',
-                'content' => '你是跨境电商客服助手。只依据工具返回值回答，查不到就直说，不要编造。',
+                'content' => self::SYSTEM_PROMPT,
             ]);
         }
 
@@ -70,8 +95,9 @@ class CustomerServiceAgent
         $maxSteps = config('agent.max_steps');
 
         for ($step = 0; $step < $maxSteps; $step++) {
-            // 2. 请求模型。注意每次请求都带完整 messages，模型才能看到历史工具结果
-            $message = $this->llm->chat($this->messages, $this->tools->definitions());
+            // 2. 请求模型。注意每次请求都带完整 messages，模型才能看到历史工具结果。
+            //    请求时动态注入用户画像，但画像不写回会话，避免污染持久化上下文。
+            $message = $this->llm->chat($this->requestMessages(), $this->tools->definitions(), $onToken);
 
             // 3. 没有 tool_calls，说明模型已经给出最终回答，循环结束
             if (empty($message['tool_calls'])) {
@@ -139,6 +165,36 @@ class CustomerServiceAgent
         $this->appendMessage($clean);
     }
 
+    /**
+     * 发给模型前把用户画像拼到 system prompt 上。
+     *
+     * 只在请求副本上修改，持久化的 messages 保持原样，画像更新后下一轮自然生效。
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function requestMessages(): array
+    {
+        $profile = $this->profiles->toPrompt($this->profiles->get($this->sessionId));
+
+        if ($profile === '') {
+            return $this->messages;
+        }
+
+        $messages = $this->messages;
+
+        foreach ($messages as $index => $message) {
+            if (($message['role'] ?? null) === 'system') {
+                $messages[$index]['content'] = trim(((string) ($message['content'] ?? ''))."\n\n".$profile);
+
+                return $messages;
+            }
+        }
+
+        array_unshift($messages, ['role' => 'system', 'content' => $profile]);
+
+        return $messages;
+    }
+
     private function compressIfNeeded(): void
     {
         $rounds = count(array_filter(
@@ -149,6 +205,9 @@ class CustomerServiceAgent
         if ($rounds < config('agent.compress_after_rounds')) {
             return;
         }
+
+        // 压缩前先提炼稳定画像，避免「我是 VIP」这类早期信息被截断丢掉。
+        $this->extractProfile();
 
         $compressed = config('agent.compression_strategy') === 'summarize'
             ? $this->compressor->summarize(
@@ -172,6 +231,39 @@ class CustomerServiceAgent
         foreach ($compressed as $message) {
             $this->appendMessage($message);
         }
+    }
+
+    /**
+     * 用结构化输出从对话历史里提炼用户画像。
+     *
+     * 画像属于增强能力，提取失败（模型不支持 JSON / 网络抖动）时忽略即可，不能影响主对话。
+     */
+    private function extractProfile(): void
+    {
+        try {
+            $profile = $this->llm->chatStructured(
+                [[
+                    'role' => 'user',
+                    'content' => '请从以下客服对话历史中提取稳定的用户画像。只提取用户明确说过的信息，不要推测；没有的信息留空。对话历史：'
+                        .json_encode($this->messages, JSON_UNESCAPED_UNICODE),
+                ]],
+                [
+                    'type' => 'object',
+                    'properties' => [
+                        'name' => ['type' => ['string', 'null']],
+                        'vip_level' => ['type' => ['string', 'null']],
+                        'preferences' => ['type' => 'array', 'items' => ['type' => 'string']],
+                        'facts' => ['type' => 'array', 'items' => ['type' => 'string']],
+                    ],
+                    'required' => ['name', 'vip_level', 'preferences', 'facts'],
+                    'additionalProperties' => false,
+                ],
+            );
+        } catch (Throwable) {
+            return;
+        }
+
+        $this->profiles->merge($this->sessionId, $profile);
     }
 
     private function appendMessage(array $message): void

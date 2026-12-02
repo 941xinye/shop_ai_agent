@@ -3,40 +3,84 @@
 namespace App\Agent;
 
 use Illuminate\Support\Facades\Http;
+use JsonException;
 use RuntimeException;
 
 class LLMClient
 {
-    public function chat(array $messages, array $tools = [], ?callable $stream = null): array
+    /**
+     * 调用模型。传入 $onToken 时走流式（SSE），边生成边回调；否则返回完整 message。
+     *
+     * @param  array<int, array<string, mixed>>  $messages
+     * @param  array<int, array<string, mixed>>  $tools
+     * @param  (callable(string): void)|null  $onToken
+     * @return array<string, mixed>
+     */
+    public function chat(array $messages, array $tools = [], ?callable $onToken = null): array
     {
-        // 流式回调将在 Phase 2 接入，本阶段仍使用完整的 chat/completions 响应。
-        $response = Http::withToken(config('agent.api_key'))
-            ->timeout(config('agent.timeout'))
-            ->acceptJson()
-            ->post(rtrim(config('agent.base_url'), '/').'/chat/completions', [
-                'model' => config('agent.model'),
-                'messages' => $messages,
-                'tools' => $tools,
-                'temperature' => 0,
-            ]);
+        $payload = [
+            'model' => config('agent.model'),
+            'messages' => $messages,
+            'tools' => $tools,
+            'temperature' => 0,
+        ];
 
-        if ($response->failed()) {
-            throw new RuntimeException('模型调用失败：'.$response->status().' '.$response->body());
+        if ($onToken !== null) {
+            return $this->streamChat($payload, $onToken);
         }
 
-        $data = $response->json();
-
-        if (empty($data['choices'])) {
-            throw new RuntimeException('模型返回空 choices：'.$response->body());
-        }
-
+        $data = $this->send($payload);
         $message = $data['choices'][0]['message'] ?? null;
 
-        if ($message === null) {
+        if (! is_array($message)) {
             throw new RuntimeException('模型返回结构异常：'.json_encode($data, JSON_UNESCAPED_UNICODE));
         }
 
         return $message;
+    }
+
+    /**
+     * 让模型输出符合指定 JSON Schema 的结构化结果。
+     *
+     * 这里用 response_format=json_object，并把 Schema 写进 system 提示：
+     * DeepSeek / 豆包等多数 OpenAI 兼容接口暂不支持 json_schema，这样换模型不用改代码。
+     *
+     * @param  array<int, array<string, mixed>>  $messages
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    public function chatStructured(array $messages, array $schema): array
+    {
+        array_unshift($messages, [
+            'role' => 'system',
+            'content' => '你必须只输出一个 JSON 对象，且完全符合下面的 JSON Schema。不要输出 Markdown 代码块或任何额外文字。Schema：'
+                .json_encode($schema, JSON_UNESCAPED_UNICODE),
+        ]);
+
+        $data = $this->send([
+            'model' => config('agent.model'),
+            'messages' => $messages,
+            'temperature' => 0,
+            'response_format' => ['type' => 'json_object'],
+        ]);
+
+        $content = trim((string) ($data['choices'][0]['message']['content'] ?? ''));
+
+        if ($content === '') {
+            throw new RuntimeException('模型返回空结构化结果：'.json_encode($data, JSON_UNESCAPED_UNICODE));
+        }
+
+        try {
+            $result = json_decode($this->stripCodeFence($content), true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            throw new RuntimeException('结构化输出解析失败：'.$e->getMessage().'，原始内容：'.$content);
+        }
+
+        if (! is_array($result)) {
+            throw new RuntimeException('结构化输出不是 JSON 对象：'.$content);
+        }
+
+        return $result;
     }
 
     public function summarize(string $text): string
@@ -55,5 +99,153 @@ class LLMClient
         }
 
         return $summary;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private function send(array $payload): array
+    {
+        $response = Http::withToken(config('agent.api_key'))
+            ->timeout(config('agent.timeout'))
+            ->acceptJson()
+            ->post($this->endpoint(), $payload);
+
+        if ($response->failed()) {
+            throw new RuntimeException('模型调用失败：'.$response->status().' '.$response->body());
+        }
+
+        $data = $response->json();
+
+        if (! is_array($data) || empty($data['choices'])) {
+            throw new RuntimeException('模型返回空 choices：'.$response->body());
+        }
+
+        return $data;
+    }
+
+    /**
+     * 读取 SSE 流，把每个 content 片段回调出去，同时把分片下发的 tool_calls 拼回完整结构。
+     *
+     * @param  array<string, mixed>  $payload
+     * @param  callable(string): void  $onToken
+     * @return array<string, mixed>
+     */
+    private function streamChat(array $payload, callable $onToken): array
+    {
+        $response = Http::withToken(config('agent.api_key'))
+            // 流式不设总超时，改为「多久没收到新数据就断开」，避免长回答被总时长截断
+            ->timeout(0)
+            ->acceptJson()
+            ->withOptions(['stream' => true, 'read_timeout' => config('agent.timeout')])
+            ->post($this->endpoint(), [...$payload, 'stream' => true]);
+
+        if ($response->failed()) {
+            throw new RuntimeException('模型调用失败：'.$response->status().' '.$response->body());
+        }
+
+        $body = $response->toPsrResponse()->getBody();
+        $buffer = '';
+        $content = '';
+        $toolCalls = [];
+
+        while (! $body->eof()) {
+            $buffer .= $body->read(1024);
+
+            while (($newline = strpos($buffer, "\n")) !== false) {
+                $line = trim(substr($buffer, 0, $newline));
+                $buffer = substr($buffer, $newline + 1);
+
+                // [DONE] 之后不会再有有效数据，直接返回已拼好的 message
+                if ($this->consumeStreamLine($line, $content, $toolCalls, $onToken)) {
+                    return $this->buildStreamedMessage($content, $toolCalls);
+                }
+            }
+        }
+
+        // 最后一行可能没有换行符，补一次解析
+        if (trim($buffer) !== '') {
+            $this->consumeStreamLine(trim($buffer), $content, $toolCalls, $onToken);
+        }
+
+        return $this->buildStreamedMessage($content, $toolCalls);
+    }
+
+    /**
+     * 解析一行 SSE 数据。返回 true 表示收到 [DONE]。
+     *
+     * @param  array<int, array<string, mixed>>  $toolCalls
+     * @param  callable(string): void  $onToken
+     */
+    private function consumeStreamLine(string $line, string &$content, array &$toolCalls, callable $onToken): bool
+    {
+        if (! str_starts_with($line, 'data:')) {
+            return false;
+        }
+
+        $payload = trim(substr($line, 5));
+
+        if ($payload === '') {
+            return false;
+        }
+
+        if ($payload === '[DONE]') {
+            return true;
+        }
+
+        $data = json_decode($payload, true);
+        $delta = is_array($data) ? ($data['choices'][0]['delta'] ?? []) : [];
+
+        if (isset($delta['content']) && $delta['content'] !== '') {
+            $content .= $delta['content'];
+            $onToken($delta['content']);
+        }
+
+        foreach ($delta['tool_calls'] ?? [] as $toolCall) {
+            $index = $toolCall['index'] ?? 0;
+            $toolCalls[$index] ??= ['id' => '', 'type' => 'function', 'function' => ['name' => '', 'arguments' => '']];
+
+            if (! empty($toolCall['id'])) {
+                $toolCalls[$index]['id'] = $toolCall['id'];
+            }
+
+            $toolCalls[$index]['function']['name'] .= $toolCall['function']['name'] ?? '';
+            $toolCalls[$index]['function']['arguments'] .= $toolCall['function']['arguments'] ?? '';
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $toolCalls
+     * @return array<string, mixed>
+     */
+    private function buildStreamedMessage(string $content, array $toolCalls): array
+    {
+        $message = ['role' => 'assistant', 'content' => $content !== '' ? $content : null];
+
+        if ($toolCalls !== []) {
+            $message['tool_calls'] = array_values($toolCalls);
+        }
+
+        return $message;
+    }
+
+    private function stripCodeFence(string $content): string
+    {
+        if (! str_starts_with($content, '```')) {
+            return $content;
+        }
+
+        $content = preg_replace('/^```[a-zA-Z]*\s*/', '', $content) ?? $content;
+        $content = preg_replace('/\s*```$/', '', $content) ?? $content;
+
+        return trim($content);
+    }
+
+    private function endpoint(): string
+    {
+        return rtrim(config('agent.base_url'), '/').'/chat/completions';
     }
 }

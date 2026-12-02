@@ -80,4 +80,63 @@ class LLMClientTest extends TestCase
 
         (new LLMClient)->chat([['role' => 'user', 'content' => '你好']]);
     }
+
+    public function test_chat_streams_tokens_and_accumulates_tool_call_deltas(): void
+    {
+        $sse = implode("\n\n", [
+            'data: '.json_encode(['choices' => [['delta' => ['content' => '正在']]]]),
+            'data: '.json_encode(['choices' => [['delta' => ['content' => '查询']]]]),
+            'data: '.json_encode(['choices' => [['delta' => ['tool_calls' => [[
+                'index' => 0,
+                'id' => 'call-1',
+                'function' => ['name' => 'query_order', 'arguments' => '{"order'],
+            ]]]]]]),
+            'data: '.json_encode(['choices' => [['delta' => ['tool_calls' => [[
+                'index' => 0,
+                'function' => ['arguments' => '_id":"A1001"}'],
+            ]]]]]]),
+            'data: [DONE]',
+        ])."\n\n";
+
+        Http::fake(['*' => Http::response($sse)]);
+
+        $tokens = [];
+        $message = (new LLMClient)->chat(
+            [['role' => 'user', 'content' => '查订单']],
+            [],
+            function (string $chunk) use (&$tokens): void {
+                $tokens[] = $chunk;
+            },
+        );
+
+        $this->assertSame(['正在', '查询'], $tokens);
+        $this->assertSame('正在查询', $message['content']);
+        $this->assertSame('call-1', $message['tool_calls'][0]['id']);
+        $this->assertSame('query_order', $message['tool_calls'][0]['function']['name']);
+        $this->assertSame('{"order_id":"A1001"}', $message['tool_calls'][0]['function']['arguments']);
+        Http::assertSent(fn (Request $request): bool => $request['stream'] === true);
+    }
+
+    public function test_chat_structured_requests_json_mode_and_returns_decoded_array(): void
+    {
+        $schema = [
+            'type' => 'object',
+            'properties' => ['name' => ['type' => ['string', 'null']]],
+            'required' => ['name'],
+        ];
+
+        Http::fake(['*' => Http::response([
+            'choices' => [[
+                'message' => ['role' => 'assistant', 'content' => '{"name":"张三"}'],
+            ]],
+        ])]);
+
+        $result = (new LLMClient)->chatStructured([['role' => 'user', 'content' => '提取画像']], $schema);
+
+        $this->assertSame(['name' => '张三'], $result);
+        Http::assertSent(function (Request $request) use ($schema): bool {
+            return $request['response_format'] === ['type' => 'json_object']
+                && str_contains($request['messages'][0]['content'], json_encode($schema, JSON_UNESCAPED_UNICODE));
+        });
+    }
 }

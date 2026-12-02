@@ -17,4 +17,7 @@ return [
 
     // 同一会话并发写入时，等待缓存锁的秒数；超时会抛 LockTimeoutException
     'session_lock_wait' => (int) env('LLM_SESSION_LOCK_WAIT', 3),
+
+    // 用户画像缓存时长（分钟）。画像比会话活得久一点，避免会话过期后身份信息立刻丢失
+    'profile_ttl_minutes' => (int) env('LLM_PROFILE_TTL_MINUTES', 1440),
 ];

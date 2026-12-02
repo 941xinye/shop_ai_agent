@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Agent\CustomerServiceAgent;
 use App\Agent\SessionManager;
+use App\Agent\UserProfileManager;
 use Illuminate\Console\Command;
 use Throwable;
 
@@ -11,16 +12,18 @@ class AgentChat extends Command
 {
     protected $signature = 'agent:chat
                             {--session=default : 会话 ID，不同用户使用不同 ID}
-                            {--reset : 清空当前会话的历史消息}';
+                            {--reset : 清空当前会话的历史消息}
+                            {--stream : 流式输出，边生成边显示}';
 
     protected $description = '与最小工具调用 Agent 对话（输入 exit 退出）';
 
-    public function handle(CustomerServiceAgent $agent, SessionManager $sessions): int
+    public function handle(CustomerServiceAgent $agent, SessionManager $sessions, UserProfileManager $profiles): int
     {
         $sessionId = (string) $this->option('session');
 
         if ($this->option('reset')) {
             $sessions->reset($sessionId);
+            $profiles->reset($sessionId);
             $this->info("已清空会话 [{$sessionId}]。");
         }
 
@@ -54,23 +57,42 @@ class AgentChat extends Command
 
             $start = microtime(true);
 
+            $onToolCall = function (string $name, string $arguments, array $result): void {
+                $this->line(sprintf(
+                    '  [tool] %s(%s) -> %s',
+                    $name,
+                    $arguments,
+                    json_encode($result, JSON_UNESCAPED_UNICODE),
+                ));
+            };
+
             try {
-                $answer = $agent->chat($sessionId, $input, function (string $name, string $arguments, array $result): void {
-                    $this->line(sprintf(
-                        '  [tool] %s(%s) -> %s',
-                        $name,
-                        $arguments,
-                        json_encode($result, JSON_UNESCAPED_UNICODE),
-                    ));
-                });
+                if ($this->option('stream')) {
+                    // 边生成边输出：先打印前缀，工具调用后重新起一行继续流式输出
+                    $this->output->write('助手: ');
+
+                    $agent->chatStream($sessionId, $input, function (string $chunk): void {
+                        $this->output->write($chunk);
+                        flush();
+                    }, function (string $name, string $arguments, array $result) use ($onToolCall): void {
+                        $this->newLine();
+                        $onToolCall($name, $arguments, $result);
+                        $this->output->write('助手: ');
+                    });
+
+                    $this->newLine();
+                } else {
+                    $answer = $agent->chat($sessionId, $input, $onToolCall);
+                    $this->line('助手: '.$answer);
+                }
             } catch (Throwable $e) {
+                $this->newLine();
                 $this->error('调用失败：'.$e->getMessage());
 
                 continue;
             }
 
             $elapsed = round(microtime(true) - $start, 1);
-            $this->line('助手: '.$answer);
             $this->line(sprintf('  (耗时 %.1fs)', $elapsed));
         }
 
