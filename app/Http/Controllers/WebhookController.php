@@ -26,6 +26,17 @@ class WebhookController extends Controller
         private readonly StoreWebhookHandler $handler,
     ) {}
 
+    /**
+     * 处理独立站 Webhook 回调。
+     *
+     * 提取 topic 与请求头后交给 StoreWebhookHandler 统一验签、幂等与入队；
+     * 任何异常都捕获并返回 200，避免触发平台重试放大流量。
+     *
+     * @param  Request  $request  原始请求
+     * @param  string  $provider  平台标识：shopify | woocommerce
+     * @param  string  $storeName  站点名称，对应 services.php sites[].name
+     * @return JsonResponse 已处理 200；未匹配站点/topic 404；异常兜底 200
+     */
     public function __invoke(Request $request, string $provider, string $storeName): JsonResponse
     {
         try {

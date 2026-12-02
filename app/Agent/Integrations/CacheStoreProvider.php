@@ -34,12 +34,23 @@ class CacheStoreProvider implements StoreProviderInterface
 
     private const TTL_TRACKING = 300;        // 5 分钟（物流更新不算特别频繁）
 
+    /**
+     * @param  StoreProviderInterface  $inner  被装饰的真实 Provider（如 Shopify/WooCommerce/Mock）
+     * @param  string  $prefix  缓存键前缀，默认 store
+     * @param  bool  $enabled  是否启用缓存；false 时所有方法直接透传到 inner
+     */
     public function __construct(
         private readonly StoreProviderInterface $inner,
         private readonly string $prefix = 'store',
         private readonly bool $enabled = true,
     ) {}
 
+    /**
+     * 生成缓存键：前缀 + 方法名 + 参数的 md5，确保不同参数互不串缓存。
+     *
+     * @param  string  $method  方法名（通常传 __METHOD__）
+     * @param  array<string, mixed>  $args  调用参数
+     */
     private function key(string $method, array $args = []): string
     {
         $hash = md5(json_encode($args));
@@ -47,6 +58,12 @@ class CacheStoreProvider implements StoreProviderInterface
         return "{$this->prefix}:{$method}:{$hash}";
     }
 
+    /**
+     * 按筛选条件查询商品列表；缓存未命中时调用内部 Provider，结果缓存 {@see TTL_PRODUCTS} 秒。
+     *
+     * @param  array<string, mixed>  $filters  筛选条件（如 keyword、limit）
+     * @return array<int, array<string, mixed>>
+     */
     public function getProducts(array $filters = []): array
     {
         if (! $this->enabled) {
@@ -60,6 +77,12 @@ class CacheStoreProvider implements StoreProviderInterface
         );
     }
 
+    /**
+     * 按商品 ID 查询详情；结果缓存 {@see TTL_PRODUCT} 秒。
+     *
+     * @param  string  $productId  商品真实 ID
+     * @return array<string, mixed>
+     */
     public function getProduct(string $productId): array
     {
         if (! $this->enabled) {
@@ -73,6 +96,12 @@ class CacheStoreProvider implements StoreProviderInterface
         );
     }
 
+    /**
+     * 按筛选条件查询订单列表；订单状态会变化，缓存 {@see TTL_ORDERS} 秒。
+     *
+     * @param  array<string, mixed>  $filters
+     * @return array<int, array<string, mixed>>
+     */
     public function getOrders(array $filters = []): array
     {
         if (! $this->enabled) {
@@ -86,6 +115,12 @@ class CacheStoreProvider implements StoreProviderInterface
         );
     }
 
+    /**
+     * 按订单 ID 查询详情；缓存 {@see TTL_ORDER} 秒。
+     *
+     * @param  string  $orderId  订单真实 ID
+     * @return array<string, mixed>
+     */
     public function getOrder(string $orderId): array
     {
         if (! $this->enabled) {
@@ -99,6 +134,12 @@ class CacheStoreProvider implements StoreProviderInterface
         );
     }
 
+    /**
+     * 查询商品库存；库存敏感实时性，缓存仅 {@see TTL_INVENTORY} 秒。
+     *
+     * @param  string  $productId  商品真实 ID
+     * @return array<string, mixed>
+     */
     public function getInventory(string $productId): array
     {
         if (! $this->enabled) {
@@ -112,6 +153,12 @@ class CacheStoreProvider implements StoreProviderInterface
         );
     }
 
+    /**
+     * 计算运费；运费规则基本不变，缓存 {@see TTL_SHIPPING} 秒。
+     *
+     * @param  array<string, mixed>  $params  运费计算参数（如国家、重量）
+     * @return array<string, mixed>
+     */
     public function getShippingRates(array $params): array
     {
         if (! $this->enabled) {
@@ -125,6 +172,12 @@ class CacheStoreProvider implements StoreProviderInterface
         );
     }
 
+    /**
+     * 查询物流轨迹；物流更新不算频繁，缓存 {@see TTL_TRACKING} 秒。
+     *
+     * @param  string  $orderId  订单真实 ID
+     * @return array<string, mixed>
+     */
     public function getTracking(string $orderId): array
     {
         if (! $this->enabled) {

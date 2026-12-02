@@ -4,22 +4,40 @@ namespace App\Agent\Tools;
 
 use App\Agent\Integrations\CurrentStoreManager;
 
+/**
+ * 搜索商品工具 —— 按关键字搜索当前独立站的商品，返回匹配商品列表。
+ *
+ * 需要会话上下文（必须先选中独立站）。返回结果会剥离内部 keywords 字段，
+ * 并在无匹配时给出 count=0 的空列表提示。
+ */
 class SearchProductTool implements ContextAwareToolInterface, ToolInterface
 {
+    /**
+     * @param  CurrentStoreManager  $storeManager  当前会话的独立站管理与 provider 解析
+     */
     public function __construct(
         private readonly CurrentStoreManager $storeManager,
     ) {}
 
+    /**
+     * {@inheritDoc}
+     */
     public function name(): string
     {
         return 'search_product';
     }
 
+    /**
+     * {@inheritDoc}
+     */
     public function description(): string
     {
         return '按关键字搜索独立站商品，返回匹配商品的 ID、SKU、名称、品类、价格和库存。id 为商品编号，展示列表时编号列直接使用该值。用户想找商品时调用。';
     }
 
+    /**
+     * {@inheritDoc}
+     */
     public function parameters(): array
     {
         return [
@@ -31,19 +49,35 @@ class SearchProductTool implements ContextAwareToolInterface, ToolInterface
         ];
     }
 
+    /**
+     * 无会话上下文直接拒绝 —— 本工具依赖当前选中的独立站。
+     *
+     * {@inheritDoc}
+     *
+     * @return array{error: string, reflection: string} 缺少会话上下文的错误提示与建议
+     */
     public function execute(array $args): array
     {
         return ['error' => 'search_product 需要会话上下文', 'reflection' => '先调用 list_stores 或 switch_store 确定站点'];
     }
 
+    /**
+     * 带会话上下文搜索商品。
+     *
+     * @param  array<string, mixed>  $args  模型参数，需含 keyword
+     * @param  string|null  $sessionId  当前会话 ID；无会话场景为 null
+     * @return array<string, mixed> 含 keyword/count/products 的搜索结果，或错误提示
+     */
     public function executeWithContext(array $args, ?string $sessionId): array
     {
         $keyword = trim((string) ($args['keyword'] ?? ''));
 
+        // 缺少关键字：返回参数错误提示
         if ($keyword === '') {
             return ['error' => '请提供搜索关键字'];
         }
 
+        // 未选中独立站（provider 为空）：统一走 noStoreSelected() 提示
         $provider = $this->storeManager->provider($sessionId ?? '');
         if ($provider === null) {
             return $this->noStoreSelected();
@@ -52,10 +86,12 @@ class SearchProductTool implements ContextAwareToolInterface, ToolInterface
         $result = $provider->getProducts(['keyword' => $keyword, 'limit' => 10]);
         $products = $result['products'] ?? [];
 
+        // 无匹配商品：返回空列表与提示信息
         if ($products === []) {
             return ['keyword' => $keyword, 'count' => 0, 'products' => [], 'message' => '没有找到相关商品'];
         }
 
+        // 剥离内部检索用的 keywords 字段，避免暴露给模型/用户
         $products = array_map(function (array $p): array {
             unset($p['keywords']);
 
@@ -65,6 +101,11 @@ class SearchProductTool implements ContextAwareToolInterface, ToolInterface
         return ['keyword' => $keyword, 'count' => count($products), 'products' => $products];
     }
 
+    /**
+     * 构造"未选中独立站"的统一错误提示。
+     *
+     * @return array{error: string, hint: string} 错误信息与切换站点的建议
+     */
     private function noStoreSelected(): array
     {
         return [

@@ -14,7 +14,15 @@ use Throwable;
 class ToolCallLogger
 {
     /**
-     * @param  array<string, mixed>  $result
+     * 记录一次工具调用。
+     *
+     * 写库失败不抛出——观测不能影响主流程，仅写 agent 日志告警。
+     *
+     * @param  string|null  $sessionId  触发调用的会话 ID（飞书命令路径可能为空）
+     * @param  string  $toolName  工具名
+     * @param  string  $arguments  工具入参（JSON 字符串）
+     * @param  array<string, mixed>  $result  工具返回结果
+     * @param  int  $durationMs  调用耗时（毫秒）
      */
     public function record(?string $sessionId, string $toolName, string $arguments, array $result, int $durationMs): void
     {
@@ -22,10 +30,13 @@ class ToolCallLogger
             ToolCallLog::create([
                 'session_id' => $sessionId,
                 'tool_name' => $toolName,
+                // arguments 是模型给出的 JSON 字符串，解码后入库；解码失败存 null
                 'args_json' => $this->decodeArguments($arguments),
                 'result_json' => $result,
                 'duration_ms' => $durationMs,
+                // 约定：结果中带 error 键视为失败，否则成功
                 'success' => ! isset($result['error']),
+                // 模型关闭了自动时间戳，这里手动写入创建时间
                 'created_at' => now(),
             ]);
         } catch (Throwable $e) {

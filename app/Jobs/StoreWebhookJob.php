@@ -28,14 +28,26 @@ class StoreWebhookJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    // 最多重试 3 次；依赖 event_id 幂等去重，重复消费不会产生重复通知
     public int $tries = 3;
 
+    // 每次重试前退避 30 秒，给下游通道恢复时间
     public int $backoff = 30;
 
+    /**
+     * @param  int  $logId  StoreWebhookLog 主键，任务据此取出原始事件
+     */
     public function __construct(
         public int $logId,
     ) {}
 
+    /**
+     * 取出日志记录 → 归一化事件 → 派发通知 → 标记已处理。
+     *
+     * 若日志记录已不存在（被清理），记 warning 后直接返回，不视为失败。
+     *
+     * @param  AgentNotificationService  $notifier  事件通知服务
+     */
     public function handle(AgentNotificationService $notifier): void
     {
         $log = StoreWebhookLog::find($this->logId);
@@ -56,6 +68,11 @@ class StoreWebhookJob implements ShouldQueue
         $log->update(['processed' => true]);
     }
 
+    /**
+     * 超过重试次数仍失败时的回调：记录 agent 日志，processed 保持 false 便于人工补偿。
+     *
+     * @param  Throwable  $e  最终异常
+     */
     public function failed(Throwable $e): void
     {
         Log::channel('agent')->error('webhook_job_failed', [

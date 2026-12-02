@@ -10,8 +10,17 @@ use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
 
+/**
+ * Web 端 Agent 对话控制器。
+ *
+ * 提供聊天页面视图（index）与 SSE 流式对话接口（stream），
+ * 浏览器通过 EventSource 订阅模型生成过程。
+ */
 class AgentChatController extends Controller
 {
+    /**
+     * 渲染聊天页面视图。
+     */
     public function index(): View
     {
         return view('agent-chat');

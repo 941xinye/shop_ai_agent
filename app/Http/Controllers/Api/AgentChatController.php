@@ -11,13 +11,23 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Str;
 
+/**
+ * Agent 对话 REST API 控制器。
+ *
+ * 提供发送消息（支持同步/异步队列）、查询会话历史、清空会话三个接口，
+ * 供前端或第三方集成调用。
+ */
 class AgentChatController extends Controller
 {
     /**
      * 发送消息。
      *
-     * 默认同步执行并直接返回回答；传 async=true 时投递队列任务，
-     * 立即返回 session_id，前端轮询 GET /api/agent/session/{id} 获取结果。
+     * 默认同步执行并直接返回回答（200）；传 async=true 时投递队列任务，
+     * 立即返回 session_id（202），前端轮询 GET /api/agent/session/{id} 获取结果。
+     *
+     * @param  Request  $request  包含 message / session_id / async
+     * @param  ServiceDesk  $desk  同步执行时的路由服务台
+     * @return JsonResponse 同步完成 200；异步已入队 202；参数校验失败抛出 422
      */
     public function chat(Request $request, ServiceDesk $desk): JsonResponse
     {
@@ -30,6 +40,7 @@ class AgentChatController extends Controller
         $sessionId = $data['session_id'] ?? (string) Str::uuid();
 
         if ($request->boolean('async')) {
+            // 异步模式：投递队列任务后立即返回，由 worker 异步执行并写入会话
             AgentChatJob::dispatch($sessionId, $data['message']);
 
             return response()->json([

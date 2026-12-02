@@ -19,6 +19,17 @@ use Throwable;
  */
 class FeishuWebhookController extends Controller
 {
+    /**
+     * 飞书事件回调主入口。
+     *
+     * 依次执行：模式校验 -> 签名校验与解密 -> URL 验证回显 -> token 校验 -> 交给 FeishuBot 入队处理。
+     * 耗时逻辑全部异步，这里只做轻量解析并立即返回。
+     *
+     * @param  Request  $request  原始回调请求
+     * @param  FeishuEventDecryptor  $decryptor  签名校验与事件解密
+     * @param  FeishuBot  $bot  事件分发处理器
+     * @return JsonResponse 正常 200；签名/JSON/解密失败 4xx；非 webhook 模式 abort 404
+     */
     public function __invoke(Request $request, FeishuEventDecryptor $decryptor, FeishuBot $bot): JsonResponse
     {
         $this->abortUnlessWebhookMode();
@@ -45,6 +56,8 @@ class FeishuWebhookController extends Controller
 
     /**
      * 卡片按钮回调。
+     *
+     * 复用模式校验、解密与 token 校验，之后把动作交给 FeishuBot 处理并回传卡片更新结果。
      */
     public function card(Request $request, FeishuEventDecryptor $decryptor, FeishuBot $bot): JsonResponse
     {

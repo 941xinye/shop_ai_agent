@@ -22,6 +22,16 @@ class CustomerServiceAgent extends ReactAgent
     private const SYSTEM_PROMPT = '你是跨境电商客服助手。只依据工具返回值回答，查不到就直说，不要编造。'
         ."\n\n".'展示工具返回的商品、订单等列表或表格时，编号必须使用该条数据真实的 id 字段值，禁止使用 1、2、3 之类的顺序序号。';
 
+    /**
+     * 注入会话管理、上下文压缩、工具注册、LLM 客户端与用户画像管理器，
+     * 并以客服场景的系统提示词初始化父类 ReAct 循环。
+     *
+     * @param  SessionManager  $sessions  会话存储与读取
+     * @param  ContextCompressor  $compressor  历史上下文压缩器
+     * @param  ToolRegistry  $tools  可用工具注册表
+     * @param  LLMClient  $llm  模型调用客户端
+     * @param  UserProfileManager|null  $profiles  用户画像管理器（可空）
+     */
     public function __construct(
         SessionManager $sessions,
         ContextCompressor $compressor,

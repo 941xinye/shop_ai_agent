@@ -1,8 +1,31 @@
+/**
+ * 飞书长连接（WebSocket）Node sidecar 入口。
+ *
+ * 由 PHP 端 FeishuListen 命令拉起，作为常驻子进程运行：
+ * - 使用飞书官方 @larksuiteoapi/node-sdk 建立长连接，接收事件与卡片动作；
+ * - 通过 stdout 把事件以 JSON 行（{ id, data }）写给 PHP Supervisor；
+ * - 通过 stdin 读取 PHP 回包（{ id, ok, result } 或 { id, ok:false, error }）。
+ *
+ * 本文件仅负责连接管理与 IPC 桥接，业务处理在 PHP 侧完成。
+ * 环境变量：FEISHU_APP_ID / FEISHU_APP_SECRET（必填）、FEISHU_BASE_URL、
+ * FEISHU_WS_READY_TIMEOUT_MS（未就绪超时，默认 15000ms）。
+ */
 import * as Lark from '@larksuiteoapi/node-sdk';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { format } from 'node:util';
 
+/**
+ * 创建 PHP sidecar 与 Node SDK 之间的请求-响应桥接。
+ *
+ * dispatch(data) 生成自增 id，把请求写入 stdout 并返回 Promise；
+ * receive(line) 解析 PHP 回包，按 id 匹配并 resolve/reject 对应 Promise。
+ * 每个请求带有 timeoutMs 超时，超时后 reject 并清理 pending。
+ *
+ * @param {function(string): void} write  把一行文本写出到 PHP 的函数（通常是 process.stdout.write）
+ * @param {number} [timeoutMs=2500]  单次 IPC 请求超时（毫秒）
+ * @returns {{ dispatch: function(*): Promise<*>, receive: function(string): void }}
+ */
 export function createBridge(write, timeoutMs = 2500) {
     let nextId = 1;
     const pending = new Map();
@@ -49,6 +72,12 @@ export function createBridge(write, timeoutMs = 2500) {
     return { dispatch, receive };
 }
 
+/**
+ * 注册飞书事件处理器：消息与卡片动作均通过 bridge 转发给 PHP 处理。
+ *
+ * @param {ReturnType<typeof createBridge>} bridge  IPC 桥接实例
+ * @returns {Record<string, function(*): Promise<void>>}  事件名到处理器的映射
+ */
 export function createHandlers(bridge) {
     return {
         'im.message.receive_v1': async (data) => {
@@ -58,8 +87,19 @@ export function createHandlers(bridge) {
     };
 }
 
+/**
+ * 飞书官方 WSClient 的子类：补齐卡片（card）帧的分片合并与响应回包。
+ *
+ * 官方 SDK 1.77.0 仅对事件帧走 dispatcher，卡片帧需要自行合并分片
+ * （message_id + sum/seq）、调用处理器并把结果编码回包。
+ */
 export class FeishuWSClient extends Lark.WSClient {
-    // SDK 1.77.0 defines card frames but its dispatcher only accepts event frames.
+    /**
+     * 处理收到的帧：非卡片帧走父类逻辑；卡片帧合并分片后调用 dispatcher 并回包。
+     *
+     * @param {{ headers: Array<{ key: string, value: string }>, payload: Uint8Array }} data  SDK 解码后的帧数据
+     * @returns {Promise<void>}
+     */
     async handleEventData(data) {
         const headers = data.headers.reduce((result, header) => {
             result[header.key] = header.value;
@@ -114,6 +154,12 @@ export class FeishuWSClient extends Lark.WSClient {
     }
 }
 
+/**
+ * 构造写入 stderr 的简易分级日志器（trace/debug/info/warn/error）。
+ * 与 stdout（IPC 通道）分离，避免日志污染协议行。
+ *
+ * @returns {{ trace: Function, debug: Function, info: Function, warn: Function, error: Function }}
+ */
 function createLogger() {
     const logger = {};
 
@@ -126,6 +172,11 @@ function createLogger() {
     return logger;
 }
 
+/**
+ * 启动 sidecar：校验凭证、构造 WSClient、绑定就绪/重连/错误回调、
+ * 监听 stdin 回包并开始长连接。未在超时内就绪或连接失败则退出进程（code 1），
+ * 由 PHP Supervisor 捕获退出码并记录。
+ */
 function startSidecar() {
     const appId = process.env.FEISHU_APP_ID;
     const appSecret = process.env.FEISHU_APP_SECRET;

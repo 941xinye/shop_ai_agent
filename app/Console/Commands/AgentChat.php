@@ -10,6 +10,12 @@ use App\Agent\UserProfileManager;
 use Illuminate\Console\Command;
 use Throwable;
 
+/**
+ * 交互式命令行 Agent 对话入口。
+ *
+ * 支持 react / planner / router 三种运行模式，通过 --session 区分会话，
+ * --stream 启用流式输出，--reset 清空会话历史。输入 exit/quit 或 EOF 退出。
+ */
 class AgentChat extends Command
 {
     protected $signature = 'agent:chat
@@ -20,6 +26,16 @@ class AgentChat extends Command
 
     protected $description = '与工具调用 Agent 对话（输入 exit 退出）';
 
+    /**
+     * 命令入口：校验运行模式与会话参数后进入交互式对话循环。
+     *
+     * @param  CustomerServiceAgent  $agent  react 模式的客服 Agent
+     * @param  PlannerAgent  $planner  planner 模式的规划 Agent
+     * @param  ServiceDesk  $desk  router 模式的路由服务台
+     * @param  SessionManager  $sessions  react 模式会话管理
+     * @param  UserProfileManager  $profiles  react 模式用户画像管理
+     * @return int 正常退出返回 self::SUCCESS；未知模式返回 self::FAILURE
+     */
     public function handle(
         CustomerServiceAgent $agent,
         PlannerAgent $planner,
@@ -30,12 +46,14 @@ class AgentChat extends Command
         $sessionId = (string) $this->option('session');
         $mode = (string) $this->option('mode');
 
+        // 模式参数校验失败：打印错误并以非零状态退出，不进入对话循环
         if (! in_array($mode, ['react', 'planner', 'router'], true)) {
             $this->error("未知模式：{$mode}，可选 react / planner / router。");
 
             return self::FAILURE;
         }
 
+        // --reset：按当前模式清空对应的会话/画像存储（planner 无持久会话）
         if ($this->option('reset')) {
             if ($mode === 'router') {
                 $desk->reset($sessionId);
@@ -178,6 +196,7 @@ class AgentChat extends Command
                     $this->line('助手: '.$answer);
                 }
             } catch (Throwable $e) {
+                // 单轮调用失败不退出循环，打印错误后继续读取下一条输入
                 $this->newLine();
                 $this->error('调用失败：'.$e->getMessage());
 

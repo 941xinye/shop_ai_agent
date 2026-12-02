@@ -1,0 +1,165 @@
+# 上线检查清单与新功能审查测试流程
+
+> 本文件规范生产上线动作与新功能交付前的审查/测试流程，确保每次上线稳定、可回溯、可回滚。部署细节见 [部署手册](deployment.md)。
+
+## 一、上线前检查清单
+
+> 每项确认后勾选；任一项不满足不得上线。
+
+### 配置与凭证
+- [ ] `.env` 存在且 `APP_ENV=production`、`APP_DEBUG=false`
+- [ ] `APP_KEY` 非空（`php artisan key:generate` 已执行）
+- [ ] `APP_URL` 为生产公网域名
+- [ ] 数据库 `DB_*` 配置指向生产库，账号权限仅限所需库
+- [ ] `LLM_API_KEY`、店铺凭证（`SHOPIFY_*` / `WOOCOMMERCE_*`）、飞书凭证（`FEISHU_APP_SECRET` 等）已填入且非占位符
+- [ ] `.env` 未被提交入库（`git ls-files | grep .env` 为空）
+
+### 数据与构建
+- [ ] `php artisan migrate --force` 可在生产库成功执行（先在预发/备份上验证）
+- [ ] 存在不可逆迁移时，已评估回滚方案并备份数据库
+- [ ] `npm ci && npm run build` 成功，`public/build/manifest.json` 已生成
+- [ ] `storage/` 与 `bootstrap/cache/` 目录对 Web/PHP 进程可写
+
+### 进程
+- [ ] 队列 worker `php artisan queue:work` 已配置 supervisor/systemd 保活
+- [ ] 若 `FEISHU_EVENT_MODE=websocket`，`php artisan feishu:listen` 已配置保活；否则确认飞书后台为 Webhook 模式且回调地址可达
+- [ ] `DB_QUEUE_RETRY_AFTER`（默认 300）> 最长任务超时（180）
+
+### 安全
+- [ ] Web 服务器根目录指向 `public/`，未暴露 `.env`、`storage/`
+- [ ] 生产域名已配置 HTTPS
+- [ ] 无真实密钥/密码出现在代码、文档或日志中
+
+## 二、上线执行动作（有序执行）
+
+1. [ ] **备份**：备份生产数据库与当前 `.env`（回滚基线）
+2. [ ] **拉取代码**
+   ```bash
+   git pull origin main
+   ```
+3. [ ] **安装依赖**
+   ```bash
+   composer install --no-dev --optimize-autoloader --no-interaction
+   npm ci
+   ```
+4. [ ] **前端构建**
+   ```bash
+   npm run build
+   ```
+5. [ ] **更新配置**：按需修改 `.env`（新增配置项需补入；不要覆盖已有生产值）
+6. [ ] **执行迁移**
+   ```bash
+   php artisan migrate --force
+   ```
+7. [ ] **刷新缓存**
+   ```bash
+   php artisan config:cache
+   php artisan route:cache
+   php artisan view:cache
+   ```
+8. [ ] **重启常驻进程**
+   ```bash
+   php artisan queue:restart
+   # WebSocket 模式下重启 feishu:listen 进程（由 supervisor 拉起）
+   ```
+9. [ ] **健康检查**：见第三节；全部通过后方可宣告上线完成
+
+## 三、上线后验证
+
+- [ ] **HTTP 健康**：访问 `https://<域名>/` 返回 200（页面正常渲染）
+- [ ] **API 冒烟**：
+  - `GET https://<域名>/api/agent/session/test` 返回合法 JSON（不存在则 404/空，不应 500）
+  - `POST https://<域名>/api/agent/chat` 带 `{"message":"你好","session_id":"smoke"}` 返回 202 或 completed（需 LLM 凭证有效）
+- [ ] **队列消费**：发起一次对话后，确认 `agent-*.log` 有处理记录、`jobs` 表无长期堆积
+- [ ] **飞书连通**（如启用）：
+  - Webhook 模式：飞书群 @机器人发消息，收到回复；`storage/logs` 无 `feishu_*` 错误
+  - WebSocket 模式：日志出现 `Feishu WebSocket connected`，群内发消息有回复
+- [ ] **错误日志**：`storage/logs/laravel.log` 与 `agent-*.log` 无新增 ERROR / 未捕获异常
+- [ ] **前端资源**：页面 CSS/JS 正常加载（`public/build` 可访问）
+
+## 四、回滚预案
+
+按影响范围从小到大选择：
+
+### 4.1 仅代码回滚（无破坏性迁移）
+```bash
+# 回到上一个稳定版本（替换为实际 tag/commit）
+git reset --hard <last-stable-commit>
+composer install --no-dev --optimize-autoloader
+npm ci && npm run build
+php artisan config:cache && php artisan route:cache && php artisan view:cache
+php artisan queue:restart
+```
+
+### 4.2 迁移回滚
+```bash
+# 回滚上一批迁移（仅当迁移具备可逆 down() 时）
+php artisan migrate:rollback --force
+```
+> ⚠️ 若本次迁移含不可逆操作（删表/删字段/数据销毁），**不可直接 rollback**，应从上线前数据库备份恢复。执行迁移前必须评估可逆性。
+
+### 4.3 配置回滚
+- 用备份的 `.env` 覆盖当前 `.env`，然后 `php artisan config:clear && php artisan config:cache`。
+
+### 4.4 进程异常
+- 队列 worker / 飞书监听退出：由 supervisor 自动拉起；手动重启对应进程。
+- 持续异常时先 `php artisan down` 进入维护模式，排查后 `php artisan up`。
+
+## 五、新功能审查与测试流程
+
+> 每个新功能 / 修复在合并前必须走完以下流程，CI 是强制门禁。
+
+### 5.1 完成定义（DoD）
+功能视为完成，当且仅当：
+- [ ] 功能代码实现完毕，且**每个类与关键公有方法有中文注释**（职责、参数、返回、失败语义）
+- [ ] 有对应的自动化测试覆盖（Feature 或 Unit），且本地通过
+- [ ] 文档已同步：涉及接口/配置/命令/行为变更时，更新 `README.md` 和/或 `docs/` 下对应文档
+- [ ] `vendor/bin/pint --test` 通过（代码风格无问题）
+- [ ] `php artisan test` 全绿，无跳过导致的覆盖缺失
+- [ ] 如触及飞书 sidecar，`node --test tests/Node/feishu-websocket.test.mjs` 通过
+- [ ] 如触及前端，`npm run build` 成功
+- [ ] 无 `dd()`、`var_dump()`、硬编码密钥、`TODO` 遗留（除非在注释中显式标注为后续增强并说明原因）
+
+### 5.2 代码审查要点
+- **逻辑正确性**：边界条件、空值/异常分支、幂等性（飞书事件 `event_id` 幂等、工具重复调用）
+- **安全**：无 SQL 注入（用 Eloquent/查询构造器参数绑定）、无明文密钥、Webhook 签名校验未被绕过、`APP_DEBUG` 生产关闭
+- **并发与队列**：`DB_QUEUE_RETRY_AFTER` 与任务超时关系、队列任务失败重试策略
+- **可维护性**：注释与代码一致、无死代码、命名清晰
+- **一致性**：列表编号用数据真实 `id`（项目硬约束）、飞书双模式共存未被破坏
+- **文档同步**：代码变更是否已反映到 README / docs
+
+### 5.3 必须运行的测试命令
+```bash
+# 1. 代码风格
+vendor/bin/pint --test
+
+# 2. PHP 全量测试（Feature + Unit，使用 sqlite :memory: + queue=sync，无需外部服务）
+php artisan test
+
+# 3. 飞书 Node sidecar 测试（仅当触及飞书长连接相关代码时必跑）
+node --test tests/Node/feishu-websocket.test.mjs
+
+# 4. 前端构建（仅当触及前端资源时必跑）
+npm run build
+```
+
+> 测试套件是 hermetic 的：`phpunit.xml` 强制 `DB_CONNECTION=sqlite` / `DB_DATABASE=:memory:` / `QUEUE_CONNECTION=sync`，飞书长连接测试指向 `127.0.0.1:1`（拒绝连接），不依赖任何外部真实服务。
+
+### 5.4 覆盖要求
+- 新增业务能力（新工具、新 Provider 方法、新路由、新 Job）必须有对应测试用例：
+  - 工具：正常路径 + 参数缺失/非法的错误返回
+  - Provider：API 调用成功与失败（HTTP fake）、缓存命中/未命中
+  - 路由/控制器：请求成功 + 鉴权/参数校验失败
+  - Job：入队与消费、失败重试语义
+- 回归：修改现有逻辑时，确保原有相关测试仍通过；如改变行为，同步更新对应测试断言。
+
+### 5.5 CI 门禁
+- 推送到 `main` 或发起 PR 时，[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 自动运行上述全部校验。
+- **CI 必须全绿方可合并**；红态禁止合并，修复后重新推送。
+- CI 不依赖任何 Secret 或外部服务，本地能跑通则 CI 应能跑通。
+
+### 5.6 交付检查（合并前最终确认）
+- [ ] 本地按 5.3 全部命令跑通
+- [ ] `git diff` / `git status` 仅含本次预期改动，无脏文件、无 `.env`、无密钥
+- [ ] 文档已同步（5.1）
+- [ ] 已在预发环境（如有）按本文件第二、三节完成一轮上线演练

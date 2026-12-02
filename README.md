@@ -1,6 +1,7 @@
 <p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
 
 <p align="center">
+<a href="https://github.com/941xinye/shop_ai_agent/actions/workflows/ci.yml"><img src="https://github.com/941xinye/shop_ai_agent/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 <a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
 <a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
 <a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
@@ -260,6 +261,62 @@ REST API 同步响应新增业务字段：
 ```
 
 情绪判断与安抚语由 `ServiceDesk` 统一处理，各渠道行为一致；转人工目前记录 `agent_handoff` 日志，后续可平滑接入工单系统或人工坐席。
+
+## 持续集成（CI）
+
+> 完整部署与上线操作见 [部署手册](docs/deployment.md) 与 [上线检查清单](docs/launch-checklist.md)。
+
+代码推送到 `main` 或发起 Pull Request 时，GitHub Actions 会自动运行 `.github/workflows/ci.yml`，任一环节失败即阻断合并（也可在 Actions 页面手动 `workflow_dispatch` 触发）。
+
+工作流运行在 `ubuntu-latest`，依次执行：
+
+1. **环境**：PHP 8.4（扩展 `pdo_sqlite mbstring xml curl zip bcmath`，Composer v2）+ Node 22
+2. **依赖**：`composer install`（基于 `composer.lock`）、`npm ci`（基于 `package-lock.json`）
+3. **应用初始化**：`cp .env.example .env` → `php artisan key:generate`
+4. **前端构建**：`npm run build`
+5. **代码风格**：`vendor/bin/pint --test`
+6. **PHP 测试**：`php artisan test`
+7. **飞书 sidecar 校验**：`node --check resources/js/feishu-websocket.mjs` + `node --test tests/Node/feishu-websocket.test.mjs`
+8. **迁移冒烟**：在临时 sqlite 文件上执行 `migrate` → `migrate:rollback` → `migrate`，验证迁移可正向/反向执行
+9. **启动冒烟**：`config:cache` / `route:cache` 成功后清理，验证生产缓存路径可用
+
+> 设计要点：`phpunit.xml` 已强制 `DB_CONNECTION=sqlite` + `DB_DATABASE=:memory:` + `QUEUE_CONNECTION=sync`，飞书长连接测试指向 `127.0.0.1:1`（拒绝连接），因此整个 CI 不依赖任何外部真实服务或交互式输入。`FeishuListenProcessTest` 会启动真实 Node sidecar 子进程，故 `npm ci` 必须在 `php artisan test` 之前完成。
+
+**提交前本地等价自检**（与 CI 一致）：
+
+```bash
+npm ci
+npm run build
+vendor/bin/pint --test
+php artisan test
+node --check resources/js/feishu-websocket.mjs
+node --test tests/Node/feishu-websocket.test.mjs
+```
+
+## 部署上线
+
+> 完整步骤见 [部署手册](docs/deployment.md)；上线动作、验证与回滚见 [上线检查清单](docs/launch-checklist.md)。
+
+生产部署（Linux）参考清单：
+
+1. **拉取代码**：`git pull origin main`
+2. **PHP 依赖**：`composer install --no-dev --optimize-autoloader`
+3. **前端构建**：`npm ci && npm run build`
+4. **环境变量**：复制并编辑 `.env`，至少设置 `APP_ENV=production`、`APP_DEBUG=false`、`APP_URL`、数据库、`QUEUE_CONNECTION`、`CACHE_STORE`，以及 `LLM_*`、`STORE_*`、`FEISHU_*` 等业务凭证；执行 `php artisan key:generate`
+5. **数据库迁移**：`php artisan migrate --force`
+6. **加速缓存**：`php artisan config:cache && php artisan route:cache && php artisan view:cache`（修改 `.env` 后需 `php artisan config:clear` 再重新缓存）
+7. **目录权限**：确保 `storage/` 与 `bootstrap/cache/` 可被 Web/PHP 进程写入
+8. **常驻进程**：
+   - 队列 worker：`php artisan queue:work`（建议用 supervisor/systemd 保活）
+   - 若 `FEISHU_EVENT_MODE=websocket`：还需常驻 `php artisan feishu:listen`（同样建议 supervisor 保活）
+9. **Web 服务器**：Nginx/Apache 根目录指向 `public/`
+
+生产注意事项：
+
+- `DB_QUEUE_RETRY_AFTER` 必须大于最长任务超时（`.env.example` 已设 `300` > Job 超时 `180`），避免任务被误判失败而重复执行。
+- 队列连接用 `database` 时依赖 `jobs` 表（迁移已创建）；用 `redis` 时需配置 `REDIS_*`。
+- 切勿把 `.env`、真实密钥或 `database/*.sqlite` 提交入库（已在 `.gitignore` 中忽略）。
+- 自动部署（push 后 SSH 上线）当前为可选项，未内置；如需可按上述清单在 GitHub Actions 中新增 deploy 工作流并配置 SSH Secrets。
 
 ## License
 
