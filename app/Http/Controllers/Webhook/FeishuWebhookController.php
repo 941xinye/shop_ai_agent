@@ -21,6 +21,8 @@ class FeishuWebhookController extends Controller
 {
     public function __invoke(Request $request, FeishuEventDecryptor $decryptor, FeishuBot $bot): JsonResponse
     {
+        abort_unless(config('services.feishu.event_mode') === 'webhook', 404);
+
         $payload = $this->resolvePayload($request, $decryptor);
 
         if ($payload instanceof JsonResponse) {
@@ -46,6 +48,8 @@ class FeishuWebhookController extends Controller
      */
     public function card(Request $request, FeishuEventDecryptor $decryptor, FeishuBot $bot): JsonResponse
     {
+        abort_unless(config('services.feishu.event_mode') === 'webhook', 404);
+
         $payload = $this->resolvePayload($request, $decryptor);
 
         if ($payload instanceof JsonResponse) {

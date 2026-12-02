@@ -114,26 +114,37 @@ curl -X DELETE http://localhost:8000/api/agent/session/demo
 **1. 配置 `.env`**（开放平台 → 凭证与基础信息 / 事件订阅）：
 
 ```env
+FEISHU_EVENT_MODE=webhook
 FEISHU_APP_ID=cli_xxx
 FEISHU_APP_SECRET=xxx
 FEISHU_VERIFICATION_TOKEN=xxx
 FEISHU_ENCRYPT_KEY=
+# 可选：长连接模式使用的 Node 可执行文件，默认 node
+FEISHU_WS_NODE_BINARY=node
 ```
 
-**2. 事件订阅**：
+`FEISHU_EVENT_MODE` 可选 `webhook` / `websocket`，默认 `webhook`，两种模式只启用其中一种。
 
-- 请求地址：`https://<公网域名>/webhook/feishu`
-- 事件类型：`im.message.receive_v1`
-- 卡片回调地址：`https://<公网域名>/webhook/feishu/card`
+**2. 选择事件订阅方式**：
 
-**3. 启动服务与队列 worker**（Webhook 3 秒内返回，模型调用在队列里执行）：
+- **Webhook（默认）**：请求地址为 `https://<公网域名>/webhook/feishu`，事件类型为 `im.message.receive_v1`，卡片回调地址为 `https://<公网域名>/webhook/feishu/card`。本地联调可用内网穿透（如 ngrok）暴露公网地址。
+- **WebSocket 长连接**：设置 `FEISHU_EVENT_MODE=websocket`，此时上述两个 Webhook 地址返回 404。飞书后台的“事件配置”和“回调配置”要分别选择长连接，并订阅 `im.message.receive_v1` 和 `card.action.trigger`；保存前必须先启动监听端并确认已连接。
+
+**3. 启动服务与队列 worker**（模型调用在队列里执行）：
+
+Webhook 模式：
 
 ```bash
 php artisan serve
 php artisan queue:work
 ```
 
-本地联调可用内网穿透（如 ngrok）把 `/webhook/feishu` 暴露成公网地址。
+WebSocket 模式（先执行 `npm install` 安装官方 Node SDK；`node` 不在 PATH 时可用 `FEISHU_WS_NODE_BINARY` 指定绝对路径）：
+
+```bash
+php artisan feishu:listen
+php artisan queue:work
+```
 
 **快捷指令**：
 

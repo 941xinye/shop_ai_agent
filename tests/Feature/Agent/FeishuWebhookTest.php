@@ -27,6 +27,7 @@ class FeishuWebhookTest extends TestCase
             'services.feishu.verification_token' => self::TOKEN,
             'services.feishu.encrypt_key' => '',
             'services.feishu.base_url' => 'https://open.feishu.test',
+            'services.feishu.event_mode' => 'webhook',
         ]);
 
         Cache::flush();
@@ -199,6 +200,23 @@ class FeishuWebhookTest extends TestCase
             fn (FeishuMessageJob $job): bool => $job->sessionId === 'feishu_oc_chat_ou_user'
                 && $job->input === '查询商品 prod_001 的详情',
         );
+    }
+
+    public function test_message_webhook_returns_404_in_websocket_mode(): void
+    {
+        config(['services.feishu.event_mode' => 'websocket']);
+        Queue::fake();
+
+        $this->postJson('/webhook/feishu', $this->messagePayload('你好'))->assertNotFound();
+
+        Queue::assertNothingPushed();
+    }
+
+    public function test_card_webhook_returns_404_in_websocket_mode(): void
+    {
+        config(['services.feishu.event_mode' => 'websocket']);
+
+        $this->postJson('/webhook/feishu/card', [])->assertNotFound();
     }
 
     /**

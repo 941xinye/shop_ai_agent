@@ -65,6 +65,8 @@ return [
     'feishu' => [
         'app_id' => env('FEISHU_APP_ID'),
         'app_secret' => env('FEISHU_APP_SECRET'),
+        'event_mode' => env('FEISHU_EVENT_MODE', 'webhook'),
+        'ws_node_binary' => env('FEISHU_WS_NODE_BINARY', 'node'),
         'verification_token' => env('FEISHU_VERIFICATION_TOKEN'),
         'encrypt_key' => env('FEISHU_ENCRYPT_KEY'),
         'base_url' => env('FEISHU_BASE_URL', 'https://open.feishu.cn'),

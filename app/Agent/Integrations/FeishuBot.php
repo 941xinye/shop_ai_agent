@@ -55,45 +55,73 @@ TEXT;
     public function handleIncoming(array $payload): void
     {
         try {
-            $header = $payload['header'] ?? [];
-
-            if (($header['event_type'] ?? '') !== 'im.message.receive_v1') {
-                return;
-            }
-
-            if (! $this->claimEvent($header)) {
-                return;
-            }
-
-            $event = $payload['event'] ?? [];
-            $message = $event['message'] ?? [];
-            $messageId = (string) ($message['message_id'] ?? '');
-
-            if ($messageId === '') {
-                return;
-            }
-
-            if (($message['message_type'] ?? '') !== 'text') {
-                $this->client->replyText($messageId, '目前只支持文本消息，请直接输入问题。');
-
-                return;
-            }
-
-            $text = $this->extractText($message);
-
-            if ($text === '') {
-                return;
-            }
-
-            $chatId = (string) ($message['chat_id'] ?? '');
-            $userId = (string) ($event['sender']['sender_id']['open_id'] ?? 'unknown');
-
-            $this->dispatchOrReply(self::sessionId($chatId, $userId), $text, $chatId, $messageId);
+            $this->processIncoming($payload);
         } catch (Throwable $e) {
             Log::channel('agent')->error('feishu_handle_incoming_failed', [
                 'error' => $e->getMessage(),
             ]);
         }
+    }
+
+    /**
+     * 长连接消息失败时释放幂等标记，让调用方拒绝 ACK 并等待重试。
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function handleIncomingOrFail(array $payload): void
+    {
+        $header = $payload['header'] ?? [];
+
+        try {
+            $this->processIncoming($payload);
+        } catch (Throwable $e) {
+            if (is_array($header)) {
+                $this->releaseEvent($header);
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function processIncoming(array $payload): void
+    {
+        $header = $payload['header'] ?? [];
+
+        if (($header['event_type'] ?? '') !== 'im.message.receive_v1') {
+            return;
+        }
+
+        if (! $this->claimEvent($header)) {
+            return;
+        }
+
+        $event = $payload['event'] ?? [];
+        $message = $event['message'] ?? [];
+        $messageId = (string) ($message['message_id'] ?? '');
+
+        if ($messageId === '') {
+            return;
+        }
+
+        if (($message['message_type'] ?? '') !== 'text') {
+            $this->client->replyText($messageId, '目前只支持文本消息，请直接输入问题。');
+
+            return;
+        }
+
+        $text = $this->extractText($message);
+
+        if ($text === '') {
+            return;
+        }
+
+        $chatId = (string) ($message['chat_id'] ?? '');
+        $userId = (string) ($event['sender']['sender_id']['open_id'] ?? 'unknown');
+
+        $this->dispatchOrReply(self::sessionId($chatId, $userId), $text, $chatId, $messageId);
     }
 
     /**
@@ -251,6 +279,18 @@ TEXT;
         }
 
         return Cache::add('feishu:event:'.$eventId, true, now()->addMinutes(10));
+    }
+
+    /**
+     * @param  array<string, mixed>  $header
+     */
+    private function releaseEvent(array $header): void
+    {
+        $eventId = (string) ($header['event_id'] ?? '');
+
+        if ($eventId !== '') {
+            Cache::forget('feishu:event:'.$eventId);
+        }
     }
 
     /**
