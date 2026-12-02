@@ -4,7 +4,9 @@ namespace Tests\Feature\Agent;
 
 use App\Agent\ContextCompressor;
 use App\Agent\CustomerServiceAgent;
+use App\Agent\LLMClient;
 use App\Agent\SessionManager;
+use App\Agent\ToolRegistry;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -37,7 +39,7 @@ class CustomerServiceAgentSessionTest extends TestCase
             ]);
         });
 
-        $agent = new CustomerServiceAgent(new SessionManager, new ContextCompressor);
+        $agent = new CustomerServiceAgent(new SessionManager, new ContextCompressor, new ToolRegistry, new LLMClient);
         $agent->chat('user-a', '我的订单是 A1001');
         $agent->chat('user-b', '你好');
         $agent->chat('user-a', '我的订单号是什么？');

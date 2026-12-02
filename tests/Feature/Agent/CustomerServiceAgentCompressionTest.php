@@ -4,7 +4,9 @@ namespace Tests\Feature\Agent;
 
 use App\Agent\ContextCompressor;
 use App\Agent\CustomerServiceAgent;
+use App\Agent\LLMClient;
 use App\Agent\SessionManager;
+use App\Agent\ToolRegistry;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -37,7 +39,7 @@ class CustomerServiceAgentCompressionTest extends TestCase
             ]);
         });
 
-        $agent = new CustomerServiceAgent($sessions, new ContextCompressor);
+        $agent = new CustomerServiceAgent($sessions, new ContextCompressor, new ToolRegistry, new LLMClient);
         $agent->chat('long-session', '第20轮');
 
         $this->assertCount(12, $requestMessages);
