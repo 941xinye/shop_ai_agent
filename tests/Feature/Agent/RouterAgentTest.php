@@ -3,6 +3,8 @@
 namespace Tests\Feature\Agent;
 
 use App\Agent\ContextCompressor;
+use App\Agent\Integrations\CurrentStoreManager;
+use App\Agent\Integrations\StoreRegistry;
 use App\Agent\LLMClient;
 use App\Agent\ReactAgent;
 use App\Agent\RouterAgent;
@@ -29,6 +31,12 @@ class RouterAgentTest extends TestCase
         Cache::flush();
 
         $this->sessions = new SessionManager;
+
+        // 为所有测试 session 提前选中默认站点
+        $storeManager = new CurrentStoreManager(new StoreRegistry);
+        foreach (['router-session', 'shared-session', 'tool-session', 'stream-session', 'fallback-session'] as $session) {
+            $storeManager->set($session, 'default');
+        }
     }
 
     public function test_it_routes_to_the_product_advisor_and_dispatches_the_conversation(): void
@@ -216,7 +224,8 @@ class RouterAgentTest extends TestCase
         $llm = new LLMClient;
         $compressor = new ContextCompressor;
         $profiles = new UserProfileManager;
-        $tools = new ToolRegistry([new SearchProductTool]);
+        $storeManager = new CurrentStoreManager(new StoreRegistry);
+        $tools = new ToolRegistry([new SearchProductTool($storeManager)]);
 
         return new RouterAgent($llm, $this->sessions, [
             'customer_service' => [

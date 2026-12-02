@@ -80,11 +80,15 @@ class ToolRegistryTest extends TestCase
         $this->assertSame([
             'apply_coupon',
             'calculate_shipping',
+            'check_inventory',
+            'get_product_details',
             'get_return_policy',
+            'list_stores',
             'query_logistics',
             'query_order',
             'search_knowledge',
             'search_product',
+            'switch_store',
         ], $names);
     }
 }

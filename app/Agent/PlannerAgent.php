@@ -78,6 +78,7 @@ class PlannerAgent
         ?callable $onPlan = null,
         ?callable $onStep = null,
         ?callable $onToolCall = null,
+        ?string $sessionId = null,
     ): array {
         $plan = $this->plan($task);
         $onPlan?->__invoke($plan);
@@ -105,6 +106,8 @@ class PlannerAgent
                 $this->tools,
                 null,
                 $onToolCall,
+                null,
+                $sessionId,
             );
 
             $results[] = $result;

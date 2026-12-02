@@ -4,6 +4,8 @@ namespace Tests\Feature\Agent;
 
 use App\Agent\ContextCompressor;
 use App\Agent\CustomerServiceAgent;
+use App\Agent\Integrations\CurrentStoreManager;
+use App\Agent\Integrations\StoreRegistry;
 use App\Agent\LLMClient;
 use App\Agent\SessionManager;
 use App\Agent\ToolRegistry;
@@ -11,12 +13,23 @@ use App\Agent\Tools\QueryOrderTool;
 use App\Models\ToolCallLog;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class ToolCallLogTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Cache::flush();
+
+        $storeManager = new CurrentStoreManager(new StoreRegistry);
+        $storeManager->set('log-session', 'default');
+    }
 
     public function test_tool_call_is_logged_with_arguments_result_and_duration(): void
     {
@@ -48,10 +61,12 @@ class ToolCallLogTest extends TestCase
             ]);
         });
 
+        $storeManager = new CurrentStoreManager(new StoreRegistry);
+
         $agent = new CustomerServiceAgent(
             new SessionManager,
             new ContextCompressor,
-            new ToolRegistry([new QueryOrderTool]),
+            new ToolRegistry([new QueryOrderTool($storeManager)]),
             new LLMClient,
         );
 

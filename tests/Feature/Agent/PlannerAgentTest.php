@@ -2,6 +2,8 @@
 
 namespace Tests\Feature\Agent;
 
+use App\Agent\Integrations\CurrentStoreManager;
+use App\Agent\Integrations\StoreRegistry;
 use App\Agent\LLMClient;
 use App\Agent\PlannerAgent;
 use App\Agent\ToolRegistry;
@@ -15,6 +17,18 @@ use Tests\TestCase;
 class PlannerAgentTest extends TestCase
 {
     use RefreshDatabase;
+
+    private CurrentStoreManager $storeManager;
+
+    private const SESSION = 'planner-test';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->storeManager = new CurrentStoreManager(new StoreRegistry);
+        $this->storeManager->set(self::SESSION, 'default');
+    }
 
     public function test_it_plans_steps_executes_tools_and_summarizes(): void
     {
@@ -61,7 +75,10 @@ class PlannerAgentTest extends TestCase
             };
         });
 
-        $planner = new PlannerAgent(new LLMClient, new ToolRegistry([new QueryOrderTool, new SearchProductTool]));
+        $planner = new PlannerAgent(new LLMClient, new ToolRegistry([
+            new QueryOrderTool($this->storeManager),
+            new SearchProductTool($this->storeManager),
+        ]));
 
         $observedPlan = null;
         $observedSteps = [];
@@ -78,6 +95,7 @@ class PlannerAgentTest extends TestCase
             function (string $name, string $arguments, array $result) use (&$observedTools): void {
                 $observedTools[] = [$name, $arguments, $result];
             },
+            self::SESSION,
         );
 
         $this->assertCount(3, $observedPlan);

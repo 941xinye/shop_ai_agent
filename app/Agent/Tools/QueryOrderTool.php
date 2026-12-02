@@ -2,12 +2,13 @@
 
 namespace App\Agent\Tools;
 
-class QueryOrderTool implements ToolInterface
+use App\Agent\Integrations\CurrentStoreManager;
+
+class QueryOrderTool implements ContextAwareToolInterface, ToolInterface
 {
-    private const ORDERS = [
-        'A1001' => ['status' => '已发货', 'sku' => 'TWS-EARBUD-X', 'qty' => 2, 'amount' => 39.9],
-        'A1002' => ['status' => '待付款', 'sku' => 'LED-LAMP-02', 'qty' => 1, 'amount' => 15.5],
-    ];
+    public function __construct(
+        private readonly CurrentStoreManager $storeManager,
+    ) {}
 
     public function name(): string
     {
@@ -16,7 +17,7 @@ class QueryOrderTool implements ToolInterface
 
     public function description(): string
     {
-        return '查询订单状态、商品和金额。用户问到订单时优先调用。';
+        return '查询独立站订单的状态、商品、金额和物流单号。用户问到订单时优先调用。';
     }
 
     public function parameters(): array
@@ -32,8 +33,25 @@ class QueryOrderTool implements ToolInterface
 
     public function execute(array $args): array
     {
-        $orderId = (string) ($args['order_id'] ?? '');
+        return ['error' => 'query_order 需要会话上下文'];
+    }
 
-        return self::ORDERS[$orderId] ?? ['error' => "订单 {$orderId} 不存在"];
+    public function executeWithContext(array $args, ?string $sessionId): array
+    {
+        $orderId = trim((string) ($args['order_id'] ?? ''));
+
+        if ($orderId === '') {
+            return ['error' => '请提供订单号'];
+        }
+
+        $provider = $this->storeManager->provider($sessionId ?? '');
+        if ($provider === null) {
+            return [
+                'error' => '未选中独立站，无法查询订单',
+                'hint' => '请先调用 switch_store 选择要查询的站点',
+            ];
+        }
+
+        return $provider->getOrder($orderId);
     }
 }

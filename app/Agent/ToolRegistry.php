@@ -2,6 +2,7 @@
 
 namespace App\Agent;
 
+use App\Agent\Tools\ContextAwareToolInterface;
 use App\Agent\Tools\ToolInterface;
 
 class ToolRegistry
@@ -54,12 +55,21 @@ class ToolRegistry
         ));
     }
 
-    public function execute(string $name, array $args): array
+    /**
+     * 执行工具；自动检测 ContextAwareToolInterface 并传递 sessionId。
+     */
+    public function execute(string $name, array $args, ?string $sessionId = null): array
     {
         $tool = $this->tools[$name] ?? null;
 
-        return $tool
-            ? $tool->execute($args)
-            : ['error' => "未知工具：{$name}"];
+        if ($tool === null) {
+            return ['error' => "未知工具：{$name}"];
+        }
+
+        if ($tool instanceof ContextAwareToolInterface) {
+            return $tool->executeWithContext($args, $sessionId);
+        }
+
+        return $tool->execute($args);
     }
 }

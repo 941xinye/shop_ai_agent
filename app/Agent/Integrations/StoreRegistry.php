@@ -1,0 +1,148 @@
+<?php
+
+namespace App\Agent\Integrations;
+
+use Illuminate\Support\Facades\Cache;
+
+/**
+ * 独立站注册表 —— 加载多站点配置、工厂化创建 Provider、按名称查找。
+ *
+ * 职责：
+ * 1. 从 config('services.store.sites') 读取所有站点定义
+ * 2. 按站点名称 + driver 创建对应的 Provider 实例（含缓存装饰器）
+ * 3. 返回当前可用站点列表（给 SwitchStoreTool 用）
+ *
+ * 设计：每次调用 provider() 时都重新工厂创建，不缓存实例本身，
+ * 这样 CurrentStoreManager 切换站点后，工具拿到的是正确站点的 Provider。
+ */
+class StoreRegistry
+{
+    /** @var array<int, array<string, mixed>> 配置里的原始站点定义 */
+    private array $siteConfigs;
+
+    public function __construct()
+    {
+        $this->siteConfigs = config('services.store.sites', []);
+    }
+
+    /**
+     * 返回所有可用站点的精简列表（供 Agent 展示和匹配）。
+     *
+     * @return array<int, array{name: string, label: string, driver: string, currency: string}>
+     */
+    public function list(): array
+    {
+        return array_values(array_map(
+            fn (array $site): array => [
+                'name' => (string) $site['name'],
+                'label' => (string) ($site['label'] ?? $site['name']),
+                'driver' => (string) ($site['driver'] ?? 'mock'),
+                'currency' => (string) ($site['currency'] ?? 'USD'),
+            ],
+            $this->siteConfigs,
+        ));
+    }
+
+    /**
+     * 按名称查找站点配置。
+     *
+     * @return array<string, mixed>|null
+     */
+    public function find(string $name): ?array
+    {
+        foreach ($this->siteConfigs as $site) {
+            if ((string) ($site['name'] ?? '') === $name) {
+                return $site;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * 宽松匹配：支持 "美国站"、"us"、"美区" 等模糊输入。
+     *
+     * @return array<string, mixed>|null
+     */
+    public function match(string $query): ?array
+    {
+        $query = mb_strtolower(trim($query));
+        if ($query === '') {
+            return null;
+        }
+
+        // 精确匹配 name
+        foreach ($this->siteConfigs as $site) {
+            if (mb_strtolower((string) ($site['name'] ?? '')) === $query) {
+                return $site;
+            }
+        }
+
+        // label 包含匹配
+        foreach ($this->siteConfigs as $site) {
+            if (mb_strpos(mb_strtolower((string) ($site['label'] ?? '')), $query) !== false) {
+                return $site;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * 为指定站点创建 Provider 实例（含缓存装饰器）。
+     */
+    public function providerFor(string $name): ?StoreProviderInterface
+    {
+        $site = $this->find($name);
+        if ($site === null) {
+            return null;
+        }
+
+        $driver = (string) ($site['driver'] ?? 'mock');
+        $inner = match ($driver) {
+            'shopify' => $this->buildShopify($site),
+            'woocommerce' => $this->buildWooCommerce($site),
+            default => new MockStoreProvider,
+        };
+
+        $cacheEnabled = (bool) config('services.store.cache_enabled', true);
+
+        return new CacheStoreProvider(
+            inner: $inner,
+            prefix: "store:{$name}",
+            enabled: $cacheEnabled,
+        );
+    }
+
+    /**
+     * 清除指定站点的 API 缓存（站点配置变更后调用）。
+     */
+    public function clearCache(string $name): void
+    {
+        // CacheStoreProvider 用了 "store:{name}:" 前缀
+        Cache::tags(["store:{$name}"])->flush();
+
+        // fallback：用 key 模式清除（database/file 驱动不支持 tag）
+        Cache::forget("store:{$name}:StoreProviderInterface:getProducts");
+    }
+
+    private function buildShopify(array $site): ShopifyProvider
+    {
+        return new ShopifyProvider(
+            domain: (string) ($site['domain'] ?? ''),
+            accessToken: (string) ($site['access_token'] ?? ''),
+            apiVersion: (string) ($site['api_version'] ?? '2024-01'),
+            timeout: (int) ($site['timeout'] ?? 15),
+        );
+    }
+
+    private function buildWooCommerce(array $site): WooCommerceProvider
+    {
+        return new WooCommerceProvider(
+            storeUrl: (string) ($site['url'] ?? ''),
+            consumerKey: (string) ($site['consumer_key'] ?? ''),
+            consumerSecret: (string) ($site['consumer_secret'] ?? ''),
+            timeout: (int) ($site['timeout'] ?? 15),
+        );
+    }
+}

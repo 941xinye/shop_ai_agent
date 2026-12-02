@@ -2,6 +2,7 @@
 
 namespace App\Agent;
 
+use App\Agent\Integrations\CurrentStoreManager;
 use Throwable;
 
 /**
@@ -33,6 +34,7 @@ class ReactAgent
         private LLMClient $llm,
         private string $systemPrompt,
         private ?UserProfileManager $profiles = null,
+        private ?CurrentStoreManager $storeManager = null,
     ) {
         $this->profiles ??= new UserProfileManager;
         $this->loop = new ReactLoop($llm);
@@ -94,6 +96,9 @@ class ReactAgent
     ): string {
         $this->sessionId = $sessionId;
         $this->messages = $this->sessions->getMessages($sessionId);
+
+        // 新 session 自动注入默认选中站点（如果 config 里配了 STORE_DEFAULT）
+        $this->storeManager?->applyDefault($sessionId);
 
         // 新会话写入一条 system 消息占位，让 messages 结构保持稳定（压缩逻辑也依赖它）。
         // 真正发给模型的 system prompt 在 requestMessages() 里按当前 Agent 重新注入，

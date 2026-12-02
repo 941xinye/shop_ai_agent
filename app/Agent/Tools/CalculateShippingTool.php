@@ -2,15 +2,13 @@
 
 namespace App\Agent\Tools;
 
-class CalculateShippingTool implements ToolInterface
+use App\Agent\Integrations\CurrentStoreManager;
+
+class CalculateShippingTool implements ContextAwareToolInterface, ToolInterface
 {
-    private const SHIPPING_RATES = [
-        'US' => ['base' => 5.0, 'per_kg' => 3.0, 'days' => '7-12'],
-        'GB' => ['base' => 4.5, 'per_kg' => 2.8, 'days' => '8-15'],
-        'DE' => ['base' => 4.8, 'per_kg' => 2.9, 'days' => '8-15'],
-        'JP' => ['base' => 3.5, 'per_kg' => 2.0, 'days' => '4-7'],
-        'AU' => ['base' => 6.0, 'per_kg' => 3.5, 'days' => '10-18'],
-    ];
+    public function __construct(
+        private readonly CurrentStoreManager $storeManager,
+    ) {}
 
     public function name(): string
     {
@@ -19,7 +17,7 @@ class CalculateShippingTool implements ToolInterface
 
     public function description(): string
     {
-        return '根据目的国家和包裹重量计算跨境运费与预计时效。用户问运费时调用。';
+        return '根据目的国家和包裹重量，向独立站查询跨境运费与预计时效。用户问运费时调用。';
     }
 
     public function parameters(): array
@@ -36,25 +34,34 @@ class CalculateShippingTool implements ToolInterface
 
     public function execute(array $args): array
     {
-        $country = (string) ($args['country'] ?? '');
-        $weightKg = (float) ($args['weight_kg'] ?? 0);
-        $code = strtoupper(trim($country));
-        $rate = self::SHIPPING_RATES[$code] ?? null;
+        return ['error' => 'calculate_shipping 需要会话上下文'];
+    }
 
-        if ($rate === null) {
-            return ['error' => "暂不支持该目的地：{$country}", 'supported_countries' => array_keys(self::SHIPPING_RATES)];
+    public function executeWithContext(array $args, ?string $sessionId): array
+    {
+        $country = trim((string) ($args['country'] ?? ''));
+        $weightKg = (float) ($args['weight_kg'] ?? 0);
+        $code = strtoupper($country);
+
+        if ($code === '') {
+            return ['error' => '请提供目的国家代码'];
         }
 
         if ($weightKg <= 0 || $weightKg > 30) {
             return ['error' => '包裹重量需在 0-30 公斤之间'];
         }
 
-        return [
+        $provider = $this->storeManager->provider($sessionId ?? '');
+        if ($provider === null) {
+            return [
+                'error' => '未选中独立站，无法计算运费',
+                'hint' => '请先调用 switch_store 选择要查询的站点',
+            ];
+        }
+
+        return $provider->getShippingRates([
             'country' => $code,
             'weight_kg' => $weightKg,
-            'shipping_fee' => round($rate['base'] + $rate['per_kg'] * $weightKg, 2),
-            'currency' => 'USD',
-            'estimated_days' => $rate['days'],
-        ];
+        ]);
     }
 }

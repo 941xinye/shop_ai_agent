@@ -4,6 +4,8 @@ namespace Tests\Feature\Agent;
 
 use App\Agent\ContextCompressor;
 use App\Agent\CustomerServiceAgent;
+use App\Agent\Integrations\CurrentStoreManager;
+use App\Agent\Integrations\StoreRegistry;
 use App\Agent\LLMClient;
 use App\Agent\SessionManager;
 use App\Agent\ToolRegistry;
@@ -23,6 +25,10 @@ class CustomerServiceAgentStreamTest extends TestCase
         parent::setUp();
 
         Cache::flush();
+
+        // 提前为测试 session 选中默认站点
+        $storeManager = new CurrentStoreManager(new StoreRegistry);
+        $storeManager->set('stream-session', 'default');
     }
 
     public function test_streaming_chat_emits_tokens_runs_tools_and_returns_final_answer(): void
@@ -50,10 +56,12 @@ class CustomerServiceAgentStreamTest extends TestCase
         $tokens = [];
         $toolCalls = [];
 
+        $storeManager = new CurrentStoreManager(new StoreRegistry);
+
         $agent = new CustomerServiceAgent(
             new SessionManager,
             new ContextCompressor,
-            new ToolRegistry([new QueryOrderTool]),
+            new ToolRegistry([new QueryOrderTool($storeManager)]),
             new LLMClient,
         );
 

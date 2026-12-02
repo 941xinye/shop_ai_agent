@@ -74,7 +74,7 @@ class ReactLoop
                 $arguments = $call['function']['arguments'] ?? '{}';
 
                 $startedAt = microtime(true);
-                $result = $this->runTool($tools, $name, $arguments);
+                $result = $this->runTool($tools, $name, $arguments, $sessionId);
                 $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
 
                 // 落库用于分析慢工具和调用成功率，失败不影响主流程
@@ -113,14 +113,14 @@ class ReactLoop
      *
      * @return array<string, mixed>
      */
-    private function runTool(ToolRegistry $tools, string $name, string $arguments): array
+    private function runTool(ToolRegistry $tools, string $name, string $arguments, ?string $sessionId = null): array
     {
         try {
             // arguments 是模型生成的 JSON 字符串，可能为空，也可能格式错误，
             // 所以统一兜底成 '{}'，并用 JSON_THROW_ON_ERROR 显式暴露解析失败。
             $args = json_decode($arguments ?: '{}', true, 512, JSON_THROW_ON_ERROR);
 
-            $result = $tools->execute($name, $args);
+            $result = $tools->execute($name, $args, $sessionId);
         } catch (Throwable $e) {
             $result = ['error' => '工具执行失败：'.$e->getMessage()];
         }

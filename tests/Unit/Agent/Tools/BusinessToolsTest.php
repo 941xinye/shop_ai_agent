@@ -2,6 +2,8 @@
 
 namespace Tests\Unit\Agent\Tools;
 
+use App\Agent\Integrations\CurrentStoreManager;
+use App\Agent\Integrations\StoreRegistry;
 use App\Agent\Tools\ApplyCouponTool;
 use App\Agent\Tools\CalculateShippingTool;
 use App\Agent\Tools\GetReturnPolicyTool;
@@ -13,26 +15,45 @@ use Tests\TestCase;
 
 class BusinessToolsTest extends TestCase
 {
+    private const SESSION = 'test-session';
+
+    private CurrentStoreManager $storeManager;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // 注入一个可用于测试的 CurrentStoreManager，并提前选中默认站点
+        $this->storeManager = new CurrentStoreManager(new StoreRegistry);
+        $this->storeManager->set(self::SESSION, 'default');
+    }
+
     public function test_query_order_returns_the_existing_order_data(): void
     {
         $this->requireClass(QueryOrderTool::class);
 
-        $this->assertSame([
-            'status' => '已发货',
-            'sku' => 'TWS-EARBUD-X',
-            'qty' => 2,
-            'amount' => 39.9,
-        ], (new QueryOrderTool)->execute(['order_id' => 'A1001']));
+        $tool = new QueryOrderTool($this->storeManager);
+        $result = $tool->executeWithContext(['order_id' => 'A1001'], self::SESSION);
+
+        $this->assertSame('A1001', $result['id']);
+        $this->assertSame('已发货', $result['status']);
+        $this->assertSame('TWS-EARBUD-X', $result['items'][0]['sku']);
+        $this->assertSame(2, $result['items'][0]['qty']);
+        $this->assertSame(39.90, $result['total_amount']);
     }
 
     public function test_query_logistics_returns_the_existing_tracking_data(): void
     {
         $this->requireClass(QueryLogisticsTool::class);
 
-        $this->assertSame([
-            'order_id' => 'A1001',
-            'logistics' => '已到达洛杉矶分拨中心，预计 3 天后派送',
-        ], (new QueryLogisticsTool)->execute(['order_id' => 'A1001']));
+        $tool = new QueryLogisticsTool($this->storeManager);
+        $result = $tool->executeWithContext(['order_id' => 'A1001'], self::SESSION);
+
+        $this->assertSame('A1001', $result['order_id']);
+        $this->assertSame('SF1234567890', $result['tracking_number']);
+        $this->assertSame('SF Express', $result['carrier']);
+        $this->assertSame('已到达洛杉矶分拨中心，预计 3 天后派送', $result['current']);
+        $this->assertCount(3, $result['updates']);
     }
 
     public function test_return_policy_keeps_unknown_category_behavior(): void
@@ -49,30 +70,27 @@ class BusinessToolsTest extends TestCase
     {
         $this->requireClass(SearchProductTool::class);
 
-        $this->assertSame([
-            'keyword' => 'bluetooth earbuds',
-            'count' => 1,
-            'products' => [[
-                'sku' => 'TWS-EARBUD-X',
-                'name' => '真无线蓝牙耳机',
-                'category' => '电子',
-                'price' => 19.95,
-                'stock' => 120,
-            ]],
-        ], (new SearchProductTool)->execute(['keyword' => 'bluetooth earbuds']));
+        $tool = new SearchProductTool($this->storeManager);
+        $result = $tool->executeWithContext(['keyword' => 'bluetooth earbuds'], self::SESSION);
+
+        $this->assertSame(1, $result['count']);
+        $this->assertSame('TWS-EARBUD-X', $result['products'][0]['sku']);
+        $this->assertSame('真无线蓝牙耳机', $result['products'][0]['name']);
+        $this->assertSame(19.95, $result['products'][0]['price']);
+        $this->assertArrayNotHasKey('keywords', $result['products'][0]);
     }
 
     public function test_shipping_calculation_uses_the_existing_rate_table(): void
     {
         $this->requireClass(CalculateShippingTool::class);
 
-        $this->assertSame([
-            'country' => 'US',
-            'weight_kg' => 1.5,
-            'shipping_fee' => 9.5,
-            'currency' => 'USD',
-            'estimated_days' => '7-12',
-        ], (new CalculateShippingTool)->execute(['country' => 'us', 'weight_kg' => 1.5]));
+        $tool = new CalculateShippingTool($this->storeManager);
+        $result = $tool->executeWithContext(['country' => 'us', 'weight_kg' => 1.5], self::SESSION);
+
+        $this->assertSame('US', $result['country']);
+        $this->assertSame(9.5, $result['shipping_fee']);
+        $this->assertSame('USD', $result['currency']);
+        $this->assertSame('7-12', $result['estimated_days']);
     }
 
     public function test_coupon_application_calculates_a_fixed_discount(): void

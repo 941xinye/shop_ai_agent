@@ -2,11 +2,13 @@
 
 namespace App\Agent\Tools;
 
-class QueryLogisticsTool implements ToolInterface
+use App\Agent\Integrations\CurrentStoreManager;
+
+class QueryLogisticsTool implements ContextAwareToolInterface, ToolInterface
 {
-    private const LOGISTICS = [
-        'A1001' => '已到达洛杉矶分拨中心，预计 3 天后派送',
-    ];
+    public function __construct(
+        private readonly CurrentStoreManager $storeManager,
+    ) {}
 
     public function name(): string
     {
@@ -15,7 +17,7 @@ class QueryLogisticsTool implements ToolInterface
 
     public function description(): string
     {
-        return '查询订单的物流轨迹和预计送达时间。';
+        return '查询订单的物流轨迹、追踪号和预计送达时间。用户问"到哪了"、"物流"时调用。';
     }
 
     public function parameters(): array
@@ -31,11 +33,47 @@ class QueryLogisticsTool implements ToolInterface
 
     public function execute(array $args): array
     {
-        $orderId = (string) ($args['order_id'] ?? '');
-        $info = self::LOGISTICS[$orderId] ?? null;
+        return ['error' => 'query_logistics 需要会话上下文'];
+    }
 
-        return $info
-            ? ['order_id' => $orderId, 'logistics' => $info]
-            : ['error' => '暂无物流信息'];
+    public function executeWithContext(array $args, ?string $sessionId): array
+    {
+        $orderId = trim((string) ($args['order_id'] ?? ''));
+
+        if ($orderId === '') {
+            return ['error' => '请提供订单号'];
+        }
+
+        $provider = $this->storeManager->provider($sessionId ?? '');
+        if ($provider === null) {
+            return [
+                'error' => '未选中独立站，无法查询物流',
+                'hint' => '请先调用 switch_store 选择要查询的站点',
+            ];
+        }
+
+        $result = $provider->getTracking($orderId);
+
+        if (isset($result['error'])) {
+            return $result;
+        }
+
+        // 让输出对 Agent/人类更友好一点
+        $updates = $result['updates'] ?? [];
+        $lastUpdate = end($updates) ?: null;
+
+        return [
+            'order_id' => $orderId,
+            'tracking_number' => $result['tracking_number'],
+            'carrier' => $result['carrier'],
+            'current' => $result['current'],
+            'last_update' => $lastUpdate ? [
+                'time' => $lastUpdate['time'] ?? null,
+                'location' => $lastUpdate['location'] ?? null,
+                'status' => $lastUpdate['status'] ?? null,
+            ] : null,
+            'total_updates' => count($updates),
+            'updates' => $updates,
+        ];
     }
 }

@@ -35,4 +35,70 @@ return [
         ],
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | 独立站数据接入（Phase 5 + 多站点）
+    |--------------------------------------------------------------------------
+    |
+    | sites 下可以配置任意多个独立站，每个站点指定：
+    |   - name      : 站点唯一标识（用户说"美国站"时 Agent 匹配这个）
+    |   - label     : 展示名
+    |   - driver    : mock / shopify / woocommerce
+    |   - 平台专属配置
+    |
+    | Agent 工具通过 SwitchStoreTool 自然语言切换站点后，所有后续
+    | 数据查询自动走目标站点的 Provider。
+    |
+    */
+    'store' => [
+        'default' => env('STORE_DEFAULT', null), // 默认选中站点名；null = 首次使用需手动选
+        'cache_enabled' => (bool) env('STORE_CACHE_ENABLED', true),
+
+        'sites' => [
+            // Mock 站点 —— 开发测试用
+            [
+                'name' => 'default',
+                'label' => '本地测试站',
+                'driver' => 'mock',
+                'currency' => 'USD',
+            ],
+
+            // Shopify 示例 —— 美国站
+            [
+                'name' => 'us',
+                'label' => '美国站',
+                'driver' => 'shopify',
+                'currency' => 'USD',
+                'domain' => env('SHOPIFY_US_DOMAIN'),
+                'access_token' => env('SHOPIFY_US_ACCESS_TOKEN'),
+                'api_version' => env('SHOPIFY_API_VERSION', '2024-01'),
+                'timeout' => (int) env('SHOPIFY_TIMEOUT', 15),
+            ],
+
+            // Shopify 示例 —— 欧洲站
+            [
+                'name' => 'eu',
+                'label' => '欧洲站',
+                'driver' => 'shopify',
+                'currency' => 'EUR',
+                'domain' => env('SHOPIFY_EU_DOMAIN'),
+                'access_token' => env('SHOPIFY_EU_ACCESS_TOKEN'),
+                'api_version' => env('SHOPIFY_API_VERSION', '2024-01'),
+                'timeout' => (int) env('SHOPIFY_TIMEOUT', 15),
+            ],
+
+            // WooCommerce 示例 —— 日本站
+            [
+                'name' => 'jp',
+                'label' => '日本站',
+                'driver' => 'woocommerce',
+                'currency' => 'JPY',
+                'url' => env('WOOCOMMERCE_JP_URL'),
+                'consumer_key' => env('WOOCOMMERCE_JP_KEY'),
+                'consumer_secret' => env('WOOCOMMERCE_JP_SECRET'),
+                'timeout' => (int) env('WOOCOMMERCE_TIMEOUT', 15),
+            ],
+        ],
+    ],
+
 ];
