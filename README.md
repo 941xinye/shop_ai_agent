@@ -173,6 +173,8 @@ php artisan feishu:listen
 php artisan queue:work
 ```
 
+Windows 下可直接双击 `scripts/start-feishu.bat` 一键启动（后台运行，日志写入 `storage/logs`）；查看状态用 `scripts/start-feishu.bat status`，停止用 `scripts/start-feishu.bat stop`。
+
 **快捷指令**：
 
 | 指令 | 作用 |
@@ -182,6 +184,12 @@ php artisan queue:work
 | `` /product <关键词> `` | 跳过意图识别，直接搜商品 |
 | `/reset` | 重置当前飞书会话 |
 会话按 `feishu_{chat_id}_{open_id}` 隔离，同一群里不同用户的上下文互不影响；重复的事件用 `event_id` 做幂等，不会被飞书重试重复处理。
+
+**常见问题：飞书里发消息没有回复**
+
+1. 运行 `scripts/start-feishu.bat status` 确认监听和队列 worker 都在运行；WebSocket 模式下两者缺一不可。
+2. 查看 `storage/logs/agent-*.log` 中是否有 `Feishu WebSocket connected`；若出现 `feishu_websocket_process_failed`，按紧邻的 sidecar 日志排查。
+3. 后台进程随终端关闭或关机退出后不会自动恢复，重新运行 `scripts/start-feishu.bat` 即可。
 
 ## 业务实战（Phase 7）
 
