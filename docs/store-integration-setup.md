@@ -26,6 +26,8 @@ Agent 工具（search_product / query_order / check_inventory ...）
 
 **切换默认站点**：`.env` 的 `STORE_DEFAULT` 指定启动时选中的站点名（对应 `sites[].name`）；留空则首次使用需 Agent 手动选。
 
+**出网代理（可选）**：`config/services.php` 的 `store.proxy` 读取 `.env` 的 `STORE_HTTP_PROXY`，配置后所有 Shopify / WooCommerce 请求（含 Shopify token 刷新）都经由该代理发出。适合直连店铺域名被网络重置、需要走本地 VPN 客户端（如 QuickQ 的 `http://127.0.0.1:8800`）的场景；不配置则直连。
+
 ## 2. 鉴权模式总览
 
 | 平台 | 凭证 | 有效期 | 申请入口 |
@@ -301,6 +303,11 @@ SHOPIFY_EU_WEBHOOK_SECRET=
 
 **Q: WooCommerce 返回 404？**
 - 固定链接用了默认结构，改成 `Post name` 即可。
+
+**Q: 查询商品时报「连接被重置」/ `cURL error 35` 或 `56`？**
+- 这是出网链路问题，不是接口或密钥问题：直连店铺域名在 TLS/传输阶段被重置。
+- 先验证：浏览器或 `curl` 直连店铺首页是否同样失败；若失败，把本机 VPN 客户端打开（如 QuickQ），在 `.env` 设置 `STORE_HTTP_PROXY=http://127.0.0.1:8800`（以客户端实际监听端口为准），然后重启队列 worker 与飞书监听进程。
+- 注意 PHP / Guzzle 不会自动读取 Windows 系统代理，必须显式配置 `STORE_HTTP_PROXY` 才会生效。
 
 **Q: 切换站点后数据不对？**
 - 确认 `STORE_DEFAULT` 值与 `sites[].name` 一致；业务数据缓存 key 前缀为 `store:{站点名}:`，可直接 `php artisan cache:clear` 清全部缓存（会影响所有站点，开发环境可放心使用）。

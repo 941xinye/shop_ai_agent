@@ -78,6 +78,9 @@ return [
         'default' => env('STORE_DEFAULT', null), // 默认选中站点名；null = 首次使用需手动选
         'cache_enabled' => (bool) env('STORE_CACHE_ENABLED', true),
 
+        // 出网代理：直连独立站被重置时启用（如 QuickQ 的本地 HTTP 代理）
+        'proxy' => env('STORE_HTTP_PROXY') ?: null,
+
         'sites' => [
             // Mock 站点 —— 开发测试用
             [

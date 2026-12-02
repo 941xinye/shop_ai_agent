@@ -126,6 +126,14 @@ class StoreRegistry
         Cache::forget("store:{$name}:StoreProviderInterface:getProducts");
     }
 
+    /** 站点出网代理（如本地 QuickQ），未配置时返回 null。 */
+    private function proxyUrl(): ?string
+    {
+        $proxy = config('services.store.proxy');
+
+        return is_string($proxy) && $proxy !== '' ? $proxy : null;
+    }
+
     private function buildShopify(array $site): ShopifyProvider
     {
         return new ShopifyProvider(
@@ -137,6 +145,7 @@ class StoreRegistry
             clientSecret: isset($site['client_secret']) ? (string) $site['client_secret'] : null,
             // 站点 name 作为 token 缓存隔离键，多站点互不串 token
             tokenCacheKey: (string) ($site['name'] ?? ''),
+            proxy: $this->proxyUrl(),
         );
     }
 
@@ -147,6 +156,7 @@ class StoreRegistry
             consumerKey: (string) ($site['consumer_key'] ?? ''),
             consumerSecret: (string) ($site['consumer_secret'] ?? ''),
             timeout: (int) ($site['timeout'] ?? 15),
+            proxy: $this->proxyUrl(),
         );
     }
 }

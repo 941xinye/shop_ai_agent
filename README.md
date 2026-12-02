@@ -128,6 +128,8 @@ curl -X DELETE http://localhost:8000/api/agent/session/demo
 
 **配置入口**：站点在 `config/services.php` 的 `store.sites` 注册，凭证放 `.env`，用 `STORE_DEFAULT` 选默认站点。
 
+**出网代理**：若本机/服务器直连店铺域名被重置（`cURL error 35/56: Connection was reset`），在 `.env` 配置 `STORE_HTTP_PROXY`（例如本地 QuickQ 代理 `http://127.0.0.1:8800`），所有 Shopify / WooCommerce 请求（含 Shopify token 刷新）会自动走该代理。
+
 > ⚠️ Shopify 自 2026-01 起不再发放永久 token，新应用须用 Client Credentials（token 24 小时自动刷新）；`ShopifyProvider` 已内置自动刷新，调用方无感知。
 
 完整的凭证申请步骤、所需 API Scopes、Webhook 配置、Token 刷新机制和常见问题排查见 [独立站接入配置文档](docs/store-integration-setup.md)。

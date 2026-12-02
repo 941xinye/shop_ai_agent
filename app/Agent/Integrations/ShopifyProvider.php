@@ -38,7 +38,14 @@ class ShopifyProvider implements StoreProviderInterface
         private readonly ?string $clientId = null,    // Client Credentials 模式
         private readonly ?string $clientSecret = null,
         private readonly string $tokenCacheKey = '',  // 站点维度隔离，多站点不串 token
+        private readonly ?string $proxy = null,       // 出网代理，如 http://127.0.0.1:8800
     ) {}
+
+    /** 配置了代理时返回请求选项，否则返回空数组。 */
+    private function proxyOptions(): array
+    {
+        return $this->proxy !== null && $this->proxy !== '' ? ['proxy' => $this->proxy] : [];
+    }
 
     private function baseUrl(): string
     {
@@ -108,6 +115,7 @@ class ShopifyProvider implements StoreProviderInterface
             }
 
             $response = Http::asForm()
+                ->withOptions($this->proxyOptions())
                 ->timeout($this->timeout)
                 ->post("https://{$this->domain}/admin/oauth/access_token", [
                     'grant_type' => 'client_credentials',
@@ -206,7 +214,7 @@ class ShopifyProvider implements StoreProviderInterface
         return Http::withHeaders([
             'X-Shopify-Access-Token' => $token,
             'Accept' => 'application/json',
-        ])->timeout($this->timeout)->get($this->baseUrl().$endpoint, $params);
+        ])->withOptions($this->proxyOptions())->timeout($this->timeout)->get($this->baseUrl().$endpoint, $params);
     }
 
     public function getProducts(array $filters = []): array

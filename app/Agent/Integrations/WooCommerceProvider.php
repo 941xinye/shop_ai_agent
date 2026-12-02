@@ -17,6 +17,7 @@ class WooCommerceProvider implements StoreProviderInterface
         private readonly string $consumerKey,
         private readonly string $consumerSecret,
         private readonly int $timeout = 15,
+        private readonly ?string $proxy = null, // 出网代理，如 http://127.0.0.1:8800
     ) {}
 
     private function baseUrl(): string
@@ -30,10 +31,15 @@ class WooCommerceProvider implements StoreProviderInterface
      */
     private function get(string $endpoint, array $params = []): array
     {
-        $response = Http::withBasicAuth($this->consumerKey, $this->consumerSecret)
+        $request = Http::withBasicAuth($this->consumerKey, $this->consumerSecret)
             ->timeout($this->timeout)
-            ->acceptJson()
-            ->get($this->baseUrl().$endpoint, $params);
+            ->acceptJson();
+
+        if ($this->proxy !== null && $this->proxy !== '') {
+            $request = $request->withOptions(['proxy' => $this->proxy]);
+        }
+
+        $response = $request->get($this->baseUrl().$endpoint, $params);
 
         if (! $response->successful()) {
             return ['error' => "WooCommerce API 调用失败：HTTP {$response->status()}", 'body' => $response->json()];
