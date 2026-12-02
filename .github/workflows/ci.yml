@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test & Lint
+    runs-on: ubuntu-latest
+    env:
+      # 测试套件在 phpunit.xml 中已强制 sqlite :memory: + queue=sync，
+      # 这里兜底保证应用层命令（migrate / about 冒烟）也不依赖外部 MySQL。
+      DB_CONNECTION: sqlite
+      DB_DATABASE: ":memory:"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_sqlite, sqlite3, mbstring, xml, curl, zip, bcmath
+          coverage: none
+          tools: composer:v2
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Cache Composer dependencies
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: ${{ runner.os }}-composer-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-composer-
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist --optimize-autoloader
+
+      - name: Prepare Laravel environment
+        run: |
+          cp .env.example .env
+          php artisan key:generate --ansi
+
+      # 必须在 PHP 测试之前安装 node_modules：
+      # FeishuListenProcessTest 会启动真实 Node sidecar 子进程，
+      # sidecar 依赖 @larksuiteoapi/node-sdk。
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build frontend assets
+        run: npm run build
+
+      - name: Check code style (Pint)
+        run: vendor/bin/pint --test
+
+      - name: Run PHP test suite
+        run: php artisan test
+
+      - name: Lint Feishu WebSocket sidecar
+        run: node --check resources/js/feishu-websocket.mjs
+
+      - name: Run Node sidecar tests
+        run: node --test tests/Node/feishu-websocket.test.mjs
+
+      - name: Migration smoke (forward + rollback + re-apply)
+        env:
+          DB_CONNECTION: sqlite
+          DB_DATABASE: /tmp/shop_agent_migrate.sqlite
+        run: |
+          rm -f /tmp/shop_agent_migrate.sqlite
+          php artisan migrate --force
+          php artisan migrate:rollback --force
+          php artisan migrate --force
+
+      - name: Boot smoke (config / route cache)
+        run: |
+          php artisan config:cache
+          php artisan route:cache
+          php artisan route:list --except-vendor
+          php artisan config:clear
+          php artisan route:clear
