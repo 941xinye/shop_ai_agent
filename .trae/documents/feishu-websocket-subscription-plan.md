@@ -12,6 +12,7 @@
 
 ## Status（2026-12-02）
 
+- **完成状态：已完成（4 个 Task / 20 个步骤，20/20）**；实施总结见 [feishu-dual-mode-implementation-report.md](feishu-dual-mode-implementation-report.md)。
 - 实现与自动化验证已完成：飞书相关 PHP 测试 45 项、Node sidecar 测试 7 项全部通过。
 - 真实长连接联调：本地 `FEISHU_EVENT_MODE=websocket` 下，文本消息经长连接接收、入队并正常回复。
 - 真机验证（2026-12-02 22:00–22:02）：卡片按钮点击后返回 toast 并正常回复；断网恢复后自动重连成功（22:02:49 触发重连，22:02:58 恢复）。
@@ -28,7 +29,7 @@
 - 保留原始 `event_id`，继续使用 `FeishuBot` 的十分钟幂等；不修改其业务异常处理语义。
 - 子进程 stdout 只传 NDJSON，SDK 日志全部写 stderr；卡片回调必须在 3 秒内返回，IPC 超时设为 2500ms。
 - 不输出或提交 `.env` 中的凭据；不修改当前 `.env` 的生效模式，仅在 `.env.example` 提供配置说明。
-- 不创建额外产品文档，仅更新现有 `README.md`；不执行 Git 提交。
+- 不创建额外产品文档，仅更新现有 `README.md`；不执行 Git 提交（实施阶段约束，完成后已按用户要求提交并推送）。
 
 ## Review Focus
 
