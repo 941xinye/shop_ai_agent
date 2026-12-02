@@ -85,9 +85,15 @@ class CurrentStoreManager
 
     /**
      * 给新 session 尝试注入默认站点（如果配置了）。
+     *
+     * 已有选中站点时不覆盖，避免用户手动 switch_store 后下一轮又被改回默认站。
      */
     public function applyDefault(string $sessionId): ?string
     {
+        if ($this->get($sessionId) !== null) {
+            return null;
+        }
+
         $default = config('services.store.default');
         if ($default === null) {
             return null;

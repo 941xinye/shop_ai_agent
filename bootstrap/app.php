@@ -13,7 +13,11 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        // 飞书回调不带 Laravel CSRF token，靠签名 + verification token 校验
+        $middleware->validateCsrfTokens(except: [
+            'webhook/feishu',
+            'webhook/feishu/card',
+        ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(

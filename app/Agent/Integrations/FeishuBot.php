@@ -1,0 +1,263 @@
+<?php
+
+namespace App\Agent\Integrations;
+
+use App\Agent\CustomerServiceAgent;
+use App\Jobs\FeishuMessageJob;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
+/**
+ * 飞书机器人入口。
+ *
+ * 职责边界：
+ *   - 解析 im.message.receive_v1 事件，做幂等校验
+ *   - 生成用户级 session，避免同群多人串上下文
+ *   - 斜杠指令走快速路径（/help、/reset 立即回复；/order、/product 派发队列）
+ *   - 普通消息派发队列，保证 Webhook 3 秒内返回
+ */
+class FeishuBot
+{
+    public const HELP_TEXT = <<<'TEXT'
+我能帮你：
+• 查订单：直接说「A1001 到哪了？」
+• 搜商品：说「有蓝牙耳机吗？」
+• 算运费：说「寄到美国 1.5 公斤多少钱？」
+• 切换站点：说「切到美国站」
+
+快捷指令：
+/help — 查看帮助
+/order <订单号> — 直接查订单
+/product <关键词> — 直接搜商品
+/reset — 重置当前会话
+TEXT;
+
+    public function __construct(
+        private readonly FeishuClient $client,
+        private readonly CustomerServiceAgent $agent,
+        private readonly CurrentStoreManager $stores,
+    ) {}
+
+    /**
+     * 会话 ID：群聊 + 用户维度隔离，避免多人共享上下文。
+     */
+    public static function sessionId(string $chatId, string $userId): string
+    {
+        return "feishu_{$chatId}_{$userId}";
+    }
+
+    /**
+     * 处理已解密、已校验 token 的事件。
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function handleIncoming(array $payload): void
+    {
+        try {
+            $header = $payload['header'] ?? [];
+
+            if (($header['event_type'] ?? '') !== 'im.message.receive_v1') {
+                return;
+            }
+
+            if (! $this->claimEvent($header)) {
+                return;
+            }
+
+            $event = $payload['event'] ?? [];
+            $message = $event['message'] ?? [];
+            $messageId = (string) ($message['message_id'] ?? '');
+
+            if ($messageId === '') {
+                return;
+            }
+
+            if (($message['message_type'] ?? '') !== 'text') {
+                $this->client->replyText($messageId, '目前只支持文本消息，请直接输入问题。');
+
+                return;
+            }
+
+            $text = $this->extractText($message);
+
+            if ($text === '') {
+                return;
+            }
+
+            $chatId = (string) ($message['chat_id'] ?? '');
+            $userId = (string) ($event['sender']['sender_id']['open_id'] ?? 'unknown');
+
+            $this->dispatchOrReply(self::sessionId($chatId, $userId), $text, $chatId, $messageId);
+        } catch (Throwable $e) {
+            Log::channel('agent')->error('feishu_handle_incoming_failed', [
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * 处理卡片按钮回调，返回飞书要求的同步响应（toast）。
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    public function handleCardAction(array $payload): array
+    {
+        try {
+            $header = $payload['header'] ?? [];
+
+            if (($header['event_type'] ?? '') !== 'card.action.trigger') {
+                return $this->toast('info', '暂不支持该事件');
+            }
+
+            if (! $this->claimEvent($header)) {
+                return $this->toast('info', '该操作已处理');
+            }
+
+            $event = $payload['event'] ?? [];
+            $value = $event['action']['value'] ?? [];
+            $query = is_array($value) ? trim((string) ($value['query'] ?? '')) : '';
+
+            if ($query === '') {
+                return $this->toast('info', '暂不支持该操作');
+            }
+
+            $chatId = (string) ($event['context']['open_chat_id'] ?? '');
+            $messageId = (string) ($event['context']['open_message_id'] ?? '');
+            $userId = (string) ($event['operator']['open_id'] ?? 'unknown');
+
+            FeishuMessageJob::dispatch(self::sessionId($chatId, $userId), $query, $chatId, $messageId);
+
+            return $this->toast('info', '正在处理，请稍候…');
+        } catch (Throwable $e) {
+            Log::channel('agent')->error('feishu_handle_card_failed', [
+                'error' => $e->getMessage(),
+            ]);
+
+            return $this->toast('error', '处理失败，请稍后再试');
+        }
+    }
+
+    /**
+     * 解析斜杠指令；非指令返回 null，交给完整 Agent 循环。
+     *
+     * @return array{name: string, tool?: string, args?: array<string, string>}|null
+     */
+    public static function parseCommand(string $text): ?array
+    {
+        if (! str_starts_with($text, '/')) {
+            return null;
+        }
+
+        $parts = preg_split('/\s+/u', ltrim(substr($text, 1)), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $name = mb_strtolower((string) array_shift($parts));
+        $rest = trim(implode(' ', $parts));
+
+        return match ($name) {
+            'help' => ['name' => 'help'],
+            'reset' => ['name' => 'reset'],
+            'order' => ['name' => 'order', 'tool' => 'query_order', 'args' => ['order_id' => $rest]],
+            'product' => ['name' => 'product', 'tool' => 'search_product', 'args' => ['keyword' => $rest]],
+            default => ['name' => 'unknown'],
+        };
+    }
+
+    /**
+     * @param  array{name: string, tool?: string, args?: array<string, string>}  $command
+     */
+    private function dispatchOrReply(string $sessionId, string $text, string $chatId, string $messageId): void
+    {
+        $command = self::parseCommand($text);
+
+        if ($command === null) {
+            FeishuMessageJob::dispatch($sessionId, $text, $chatId, $messageId);
+
+            return;
+        }
+
+        switch ($command['name']) {
+            case 'help':
+                $this->client->replyText($messageId, self::HELP_TEXT);
+
+                return;
+
+            case 'reset':
+                $this->agent->reset($sessionId);
+                $this->stores->clear($sessionId);
+                $this->client->replyText($messageId, '会话已重置，可以重新开始提问。');
+
+                return;
+
+            case 'order':
+                if (($command['args']['order_id'] ?? '') === '') {
+                    $this->client->replyText($messageId, '用法：/order <订单号>，例如 /order A1001');
+
+                    return;
+                }
+                FeishuMessageJob::dispatch($sessionId, $text, $chatId, $messageId, $command);
+
+                return;
+
+            case 'product':
+                if (($command['args']['keyword'] ?? '') === '') {
+                    $this->client->replyText($messageId, '用法：/product <关键词>，例如 /product 耳机');
+
+                    return;
+                }
+                FeishuMessageJob::dispatch($sessionId, $text, $chatId, $messageId, $command);
+
+                return;
+
+            default:
+                $this->client->replyText($messageId, "未知指令。\n\n".self::HELP_TEXT);
+
+                return;
+        }
+    }
+
+    /**
+     * 提取文本并去掉群聊 @机器人 的占位符。
+     *
+     * @param  array<string, mixed>  $message
+     */
+    private function extractText(array $message): string
+    {
+        $content = json_decode((string) ($message['content'] ?? ''), true);
+        $text = is_array($content) ? (string) ($content['text'] ?? '') : '';
+
+        foreach ($message['mentions'] ?? [] as $mention) {
+            $key = (string) ($mention['key'] ?? '');
+
+            if ($key !== '') {
+                $text = str_replace($key, '', $text);
+            }
+        }
+
+        return trim($text);
+    }
+
+    /**
+     * 飞书可能重试同一事件，用 event_id 做幂等。
+     *
+     * @param  array<string, mixed>  $header
+     */
+    private function claimEvent(array $header): bool
+    {
+        $eventId = (string) ($header['event_id'] ?? '');
+
+        if ($eventId === '') {
+            return true;
+        }
+
+        return Cache::add('feishu:event:'.$eventId, true, now()->addMinutes(10));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function toast(string $type, string $content): array
+    {
+        return ['toast' => ['type' => $type, 'content' => $content]];
+    }
+}

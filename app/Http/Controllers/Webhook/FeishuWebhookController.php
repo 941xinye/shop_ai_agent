@@ -1,0 +1,117 @@
+<?php
+
+namespace App\Http\Controllers\Webhook;
+
+use App\Agent\Integrations\FeishuBot;
+use App\Agent\Integrations\FeishuEventDecryptor;
+use App\Http\Controllers\Controller;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
+use JsonException;
+use Throwable;
+
+/**
+ * 飞书事件回调入口。
+ *
+ * 处理顺序：签名校验 -> 解密 -> URL 验证 / token 校验 -> 交给 FeishuBot。
+ * 所有耗时逻辑都在队列里，这里只做轻量解析并立即返回 200。
+ */
+class FeishuWebhookController extends Controller
+{
+    public function __invoke(Request $request, FeishuEventDecryptor $decryptor, FeishuBot $bot): JsonResponse
+    {
+        $payload = $this->resolvePayload($request, $decryptor);
+
+        if ($payload instanceof JsonResponse) {
+            return $payload;
+        }
+
+        // 配置事件订阅时飞书先发一次 URL 验证请求，原样回显 challenge
+        if (($payload['type'] ?? '') === 'url_verification') {
+            return response()->json(['challenge' => $payload['challenge'] ?? '']);
+        }
+
+        if (! $this->tokenValid($payload)) {
+            return response()->json(['code' => 403, 'msg' => 'invalid verification token'], 403);
+        }
+
+        $bot->handleIncoming($payload);
+
+        return response()->json(['code' => 0]);
+    }
+
+    /**
+     * 卡片按钮回调。
+     */
+    public function card(Request $request, FeishuEventDecryptor $decryptor, FeishuBot $bot): JsonResponse
+    {
+        $payload = $this->resolvePayload($request, $decryptor);
+
+        if ($payload instanceof JsonResponse) {
+            return $payload;
+        }
+
+        if (! $this->tokenValid($payload)) {
+            return response()->json(['code' => 403, 'msg' => 'invalid verification token'], 403);
+        }
+
+        return response()->json($bot->handleCardAction($payload));
+    }
+
+    /**
+     * 解出事件 payload；失败时直接返回错误响应。
+     *
+     * @return array<string, mixed>|JsonResponse
+     */
+    private function resolvePayload(Request $request, FeishuEventDecryptor $decryptor): array|JsonResponse
+    {
+        $rawBody = $request->getContent();
+
+        // 配置 Encrypt Key 后飞书会给签名，存在就校验，防止伪造回调
+        $signature = (string) $request->header('X-Lark-Signature', '');
+        $timestamp = (string) $request->header('X-Lark-Request-Timestamp', '');
+        $nonce = (string) $request->header('X-Lark-Request-Nonce', '');
+
+        if ($signature !== '' && ! $decryptor->verifySignature($timestamp, $nonce, $rawBody, $signature)) {
+            Log::channel('agent')->warning('feishu_signature_invalid');
+
+            return response()->json(['code' => 403, 'msg' => 'invalid signature'], 403);
+        }
+
+        try {
+            $data = json_decode($rawBody, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            return response()->json(['code' => 400, 'msg' => 'invalid json'], 400);
+        }
+
+        if (! is_array($data)) {
+            return response()->json(['code' => 400, 'msg' => 'invalid payload'], 400);
+        }
+
+        try {
+            return $decryptor->decrypt($data);
+        } catch (Throwable $e) {
+            Log::channel('agent')->error('feishu_decrypt_failed', ['error' => $e->getMessage()]);
+
+            return response()->json(['code' => 400, 'msg' => 'decrypt failed'], 400);
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function tokenValid(array $payload): bool
+    {
+        $expected = (string) config('services.feishu.verification_token', '');
+
+        // 本地开发可以不配 verification token
+        if ($expected === '') {
+            return true;
+        }
+
+        $token = $payload['header']['token'] ?? $payload['token'] ?? null;
+
+        return is_string($token) && hash_equals($expected, $token);
+    }
+}

@@ -107,6 +107,45 @@ curl -X DELETE http://localhost:8000/api/agent/session/demo
 - `storage/logs/agent-*.log`：LLM 调用耗时、prompt/completion tokens、失败信息、最大步数命中
 - `tool_calls_log` 表：每次工具调用的参数、结果、耗时和成功状态
 
+## 飞书助手（Phase 6）
+
+把 Agent 接入飞书群机器人：群里 @机器人 即可对话，商品、订单、运费会以卡片回复。
+
+**1. 配置 `.env`**（开放平台 → 凭证与基础信息 / 事件订阅）：
+
+```env
+FEISHU_APP_ID=cli_xxx
+FEISHU_APP_SECRET=xxx
+FEISHU_VERIFICATION_TOKEN=xxx
+FEISHU_ENCRYPT_KEY=
+```
+
+**2. 事件订阅**：
+
+- 请求地址：`https://<公网域名>/webhook/feishu`
+- 事件类型：`im.message.receive_v1`
+- 卡片回调地址：`https://<公网域名>/webhook/feishu/card`
+
+**3. 启动服务与队列 worker**（Webhook 3 秒内返回，模型调用在队列里执行）：
+
+```bash
+php artisan serve
+php artisan queue:work
+```
+
+本地联调可用内网穿透（如 ngrok）把 `/webhook/feishu` 暴露成公网地址。
+
+**快捷指令**：
+
+| 指令 | 作用 |
+|------|------|
+| `/help` | 查看能力与指令 |
+| `` /order <订单号> `` | 跳过意图识别，直接查订单 |
+| `` /product <关键词> `` | 跳过意图识别，直接搜商品 |
+| `/reset` | 重置当前飞书会话 |
+会话按 `feishu_{chat_id}_{open_id}` 隔离，同一群里不同用户的上下文互不影响；重复的事件用 `event_id` 做幂等，不会被飞书重试重复处理。
+
+
 ## License
 
 The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
