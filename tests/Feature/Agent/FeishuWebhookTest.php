@@ -130,15 +130,24 @@ class FeishuWebhookTest extends TestCase
 
         Queue::assertNothingPushed();
 
-        Http::assertSent(function (Request $request): bool {
+        $helpText = null;
+
+        Http::assertSent(function (Request $request) use (&$helpText): bool {
             if (! str_contains($request->url(), '/messages/om_msg/reply')) {
                 return false;
             }
 
             $content = json_decode((string) $request['content'], true);
+            $helpText = (string) ($content['text'] ?? '');
 
-            return str_contains((string) ($content['text'] ?? ''), '快捷指令');
+            return true;
         });
+
+        $this->assertIsString($helpText);
+
+        foreach (['物流轨迹', '详情、库存', '退货政策、优惠券', '查看或切换站点', '转人工', '快捷指令'] as $capability) {
+            $this->assertStringContainsString($capability, $helpText);
+        }
     }
 
     public function test_reset_command_clears_the_session(): void
