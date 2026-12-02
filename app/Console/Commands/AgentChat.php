@@ -14,9 +14,9 @@ class AgentChat extends Command
 
     public function handle(): int
     {
-        $agent = new CustomerServiceAgent();
+        $agent = new CustomerServiceAgent;
 
-        $this->info('输入问题，exit 退出。试试：A1001 到哪了？电子品类能退吗？');
+        $this->info('输入问题，exit 退出。试试：A1001 到哪了？有蓝牙耳机吗？寄到美国 1.5 公斤运费多少？WELCOME10 能用吗？');
 
         while (true) {
             $this->output->write('你: ');
