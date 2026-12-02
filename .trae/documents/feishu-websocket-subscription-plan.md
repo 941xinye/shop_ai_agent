@@ -14,7 +14,7 @@
 
 - 实现与自动化验证已完成：飞书相关 PHP 测试 45 项、Node sidecar 测试 7 项全部通过。
 - 真实长连接联调：本地 `FEISHU_EVENT_MODE=websocket` 下，文本消息经长连接接收、入队并正常回复。
-- 仍待验证：卡片按钮回调的 toast 真机表现、断网恢复后的 SDK 自动重连。
+- 真机验证（2026-12-02 22:00–22:02）：卡片按钮点击后返回 toast 并正常回复；断网恢复后自动重连成功（22:02:49 触发重连，22:02:58 恢复）。
 
 ## Context
 
@@ -107,7 +107,7 @@
 - [x] **Step 3: 实现 `feishu:listen`。** 使用 Symfony `Process` + `InputStream` 启动并监管 sidecar；正确处理 stdout 分片和多行 NDJSON，逐条调用适配器并写回关联响应；stderr 写入 `agent` 日志，子进程退出则命令非零退出，`finally` 关闭输入并停止子进程。
 - [x] **Step 4: 更新现有 README。** 写明两种模式、环境变量、监听命令和队列 worker；提示飞书后台的“事件配置”和“回调配置”需分别选择长连接，且保存前监听端必须在线。
 - [x] **Step 5: 运行完整自动验证。** 执行 `php artisan test`、`vendor/bin/pint --test`、`node --test tests/Node/feishu-websocket.test.mjs`、`node --check resources/js/feishu-websocket.mjs`，全部通过才算完成。
-- [ ] **Step 6: 真实联调（部分完成）。** 已完成长连接文本消息接收、入队与回复验证；卡片按钮 toast 的真机表现、断网后自动重连待补。原步骤要求：在本地 `.env` 设置 `FEISHU_EVENT_MODE=websocket`，运行 `php artisan feishu:listen` 与 `php artisan queue:work`；在飞书后台分别切换事件和卡片回调为长连接，发送一条文本消息并点击卡片按钮，确认只处理一次、正常回复且 toast 在 3 秒内出现；断网恢复后确认 SDK 自动重连。此步骤需要有效飞书凭证和已配置权限。
+- [x] **Step 6: 真实联调。** 已验证：长连接文本消息接收、入队与回复；卡片按钮点击返回 toast 并正常回复；断网恢复后 SDK 自动重连（2026-12-02 22:02:49 触发重连，22:02:58 恢复）。
 
 ## Sources
 
