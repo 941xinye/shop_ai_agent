@@ -2,26 +2,156 @@
 
 namespace App\Agent\Integrations;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use RuntimeException;
 
 /**
  * Shopify Admin REST API 适配器。
  *
  * 文档：https://shopify.dev/docs/api/admin-rest
- * 鉴权：X-Shopify-Access-Token header
+ *
+ * 鉴权支持两种模式（2026-01 起 Shopify 变更了自建应用发 token 方式）：
+ *  1. Client Credentials（推荐）：配置 client_id + client_secret，自动通过
+ *     POST /admin/oauth/access_token 换取 24h 有效的 access_token，临近过期
+ *     自动刷新，调用方无感知。
+ *  2. Legacy 永久 Token：仅配置 access_token（2026 年前创建的 custom app），
+ *     不刷新，直接透传。
  */
 class ShopifyProvider implements StoreProviderInterface
 {
+    /** token 剩余有效期小于该秒数时提前刷新，避免临界过期。 */
+    private const REFRESH_THRESHOLD = 300;
+
+    /** 并发刷新时获取锁的最长阻塞等待（秒），防止惊群。 */
+    private const LOCK_WAIT = 20;
+
+    /** 刷新锁本身的持有时间（秒）。 */
+    private const LOCK_TTL = 30;
+
     public function __construct(
         private readonly string $domain,      // 如 xxx.myshopify.com
-        private readonly string $accessToken, // Admin API Access Token
+        private readonly string $accessToken = '', // Legacy 永久 Admin API Access Token
         private readonly string $apiVersion = '2024-01',
         private readonly int $timeout = 15,
+        private readonly ?string $clientId = null,    // Client Credentials 模式
+        private readonly ?string $clientSecret = null,
+        private readonly string $tokenCacheKey = '',  // 站点维度隔离，多站点不串 token
     ) {}
 
     private function baseUrl(): string
     {
         return "https://{$this->domain}/admin/api/{$this->apiVersion}";
+    }
+
+    /** 是否启用 client credentials 自动刷新模式。 */
+    private function usesClientCredentials(): bool
+    {
+        return filled($this->clientId) && filled($this->clientSecret);
+    }
+
+    private function tokenCacheKey(): string
+    {
+        $suffix = $this->tokenCacheKey !== '' ? $this->tokenCacheKey : $this->domain;
+
+        return "shopify:token:{$suffix}";
+    }
+
+    private function tokenLockKey(): string
+    {
+        $suffix = $this->tokenCacheKey !== '' ? $this->tokenCacheKey : $this->domain;
+
+        return "shopify:token:lock:{$suffix}";
+    }
+
+    /**
+     * 解析当前可用的 access_token。
+     *
+     * legacy 模式直接返回静态 token；client credentials 模式优先读缓存，
+     * 缓存缺失/过期则触发刷新（带锁防并发）。
+     */
+    private function resolveAccessToken(): string
+    {
+        if (! $this->usesClientCredentials()) {
+            if ($this->accessToken === '') {
+                throw new RuntimeException('Shopify 未配置凭证：请设置 access_token 或同时配置 client_id 与 client_secret');
+            }
+
+            return $this->accessToken;
+        }
+
+        $cached = Cache::get($this->tokenCacheKey());
+        if (is_string($cached) && $cached !== '') {
+            return $cached;
+        }
+
+        return $this->refreshAccessToken();
+    }
+
+    /**
+     * 主动刷新 access_token 并写入缓存。
+     *
+     * 使用 Cache::lock + 双重检查实现 single-flight：并发请求只有一个真正去换 token，
+     * 其余等锁后直接读缓存结果，避免重复刷新。
+     */
+    private function refreshAccessToken(): string
+    {
+        $lock = Cache::lock($this->tokenLockKey(), self::LOCK_TTL);
+        $lock->block(self::LOCK_WAIT);
+
+        try {
+            // 双重检查：等锁期间可能已被其他请求刷新
+            $cached = Cache::get($this->tokenCacheKey());
+            if (is_string($cached) && $cached !== '') {
+                return $cached;
+            }
+
+            $response = Http::asForm()
+                ->timeout($this->timeout)
+                ->post("https://{$this->domain}/admin/oauth/access_token", [
+                    'grant_type' => 'client_credentials',
+                    'client_id' => $this->clientId,
+                    'client_secret' => $this->clientSecret,
+                ]);
+
+            if (! $response->successful()) {
+                throw new RuntimeException(
+                    "Shopify token 刷新失败：HTTP {$response->status()}，响应：{$response->body()}"
+                );
+            }
+
+            $token = $this->parseTokenResponse($response->json());
+
+            // 提前 REFRESH_THRESHOLD 秒让缓存过期，触发下一次刷新
+            $ttl = max($token['expires_in'] - self::REFRESH_THRESHOLD, 60);
+            Cache::put($this->tokenCacheKey(), $token['access_token'], $ttl);
+
+            return $token['access_token'];
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * 统一适配 token 响应体，仅产出标准字段，避免业务层散落解析。
+     *
+     * @return array{access_token: string, expires_in: int}
+     */
+    private function parseTokenResponse(mixed $data): array
+    {
+        if (! is_array($data)) {
+            throw new RuntimeException('Shopify token 刷新失败：响应体不是 JSON 对象');
+        }
+
+        $accessToken = $data['access_token'] ?? null;
+        if (! is_string($accessToken) || $accessToken === '') {
+            throw new RuntimeException('Shopify token 刷新失败：响应缺少 access_token');
+        }
+
+        $expiresIn = (int) ($data['expires_in'] ?? 86400);
+
+        return ['access_token' => $accessToken, 'expires_in' => $expiresIn];
     }
 
     /**
@@ -30,16 +160,53 @@ class ShopifyProvider implements StoreProviderInterface
      */
     private function get(string $endpoint, array $params = []): array
     {
-        $response = Http::withHeaders([
-            'X-Shopify-Access-Token' => $this->accessToken,
-            'Accept' => 'application/json',
-        ])->timeout($this->timeout)->get($this->baseUrl().$endpoint, $params);
+        try {
+            $token = $this->resolveAccessToken();
+        } catch (\Exception $e) {
+            Log::channel('agent')->warning('shopify_token_resolve_failed', [
+                'domain' => $this->domain,
+                'mode' => $this->usesClientCredentials() ? 'client_credentials' : 'legacy',
+                'error' => $e->getMessage(),
+            ]);
+
+            return ['error' => $e->getMessage()];
+        }
+
+        $response = $this->sendGet($endpoint, $params, $token);
+
+        // client credentials 模式下，若遇到 401 说明缓存的 token 已失效
+        // （被撤销 / 提前过期），清缓存刷新一次后重试请求。
+        if ($this->usesClientCredentials() && $response->status() === 401) {
+            Cache::forget($this->tokenCacheKey());
+            try {
+                $token = $this->refreshAccessToken();
+            } catch (\Exception $e) {
+                Log::channel('agent')->error('shopify_token_401_retry_failed', [
+                    'domain' => $this->domain,
+                    'error' => $e->getMessage(),
+                ]);
+
+                return ['error' => $e->getMessage()];
+            }
+            $response = $this->sendGet($endpoint, $params, $token);
+        }
 
         if (! $response->successful()) {
             return ['error' => "Shopify API 调用失败：HTTP {$response->status()}", 'body' => $response->json()];
         }
 
         return $response->json() ?? [];
+    }
+
+    /**
+     * @param  array<string, mixed>  $params
+     */
+    private function sendGet(string $endpoint, array $params, string $token)
+    {
+        return Http::withHeaders([
+            'X-Shopify-Access-Token' => $token,
+            'Accept' => 'application/json',
+        ])->timeout($this->timeout)->get($this->baseUrl().$endpoint, $params);
     }
 
     public function getProducts(array $filters = []): array
@@ -68,6 +235,10 @@ class ShopifyProvider implements StoreProviderInterface
     {
         // Shopify 也支持 SKU 查询，这里先按 ID 查，SKU 查不到时 fallback 到列表搜索
         $data = $this->get("/products/{$productId}.json");
+
+        if (isset($data['error'])) {
+            return $data;
+        }
 
         if (! empty($data['product'])) {
             return $this->mapProduct($data['product']);
@@ -111,6 +282,10 @@ class ShopifyProvider implements StoreProviderInterface
     public function getOrder(string $orderId): array
     {
         $data = $this->get("/orders/{$orderId}.json");
+
+        if (isset($data['error'])) {
+            return $data;
+        }
 
         if (! empty($data['order'])) {
             return $this->mapOrder($data['order']);

@@ -67,6 +67,7 @@ return [
         'app_secret' => env('FEISHU_APP_SECRET'),
         'event_mode' => env('FEISHU_EVENT_MODE', 'webhook'),
         'ws_node_binary' => env('FEISHU_WS_NODE_BINARY', 'node'),
+        'ws_ready_timeout_ms' => (int) env('FEISHU_WS_READY_TIMEOUT_MS', 15000),
         'verification_token' => env('FEISHU_VERIFICATION_TOKEN'),
         'encrypt_key' => env('FEISHU_ENCRYPT_KEY'),
         'base_url' => env('FEISHU_BASE_URL', 'https://open.feishu.cn'),
@@ -87,6 +88,10 @@ return [
             ],
 
             // Shopify 示例 —— 美国站
+            // 鉴权二选一：
+            //   a) 2026 起的 Client Credentials 模式（推荐，token 自动刷新）：
+            //      填 client_id + client_secret，access_token 留空；
+            //   b) Legacy 永久 Token（2026 年前创建的 custom app）：填 access_token。
             [
                 'name' => 'us',
                 'label' => '美国站',
@@ -94,6 +99,8 @@ return [
                 'currency' => 'USD',
                 'domain' => env('SHOPIFY_US_DOMAIN'),
                 'access_token' => env('SHOPIFY_US_ACCESS_TOKEN'),
+                'client_id' => env('SHOPIFY_US_CLIENT_ID'),
+                'client_secret' => env('SHOPIFY_US_CLIENT_SECRET'),
                 'api_version' => env('SHOPIFY_API_VERSION', '2024-01'),
                 'timeout' => (int) env('SHOPIFY_TIMEOUT', 15),
                 'webhook_secret' => env('SHOPIFY_US_WEBHOOK_SECRET'),
@@ -107,6 +114,8 @@ return [
                 'currency' => 'EUR',
                 'domain' => env('SHOPIFY_EU_DOMAIN'),
                 'access_token' => env('SHOPIFY_EU_ACCESS_TOKEN'),
+                'client_id' => env('SHOPIFY_EU_CLIENT_ID'),
+                'client_secret' => env('SHOPIFY_EU_CLIENT_SECRET'),
                 'api_version' => env('SHOPIFY_API_VERSION', '2024-01'),
                 'timeout' => (int) env('SHOPIFY_TIMEOUT', 15),
                 'webhook_secret' => env('SHOPIFY_EU_WEBHOOK_SECRET'),
@@ -114,10 +123,10 @@ return [
 
             // WooCommerce 示例 —— 日本站
             [
-                'name' => 'jp',
-                'label' => '日本站',
+                'name' => 'chermory',
+                'label' => '宠物站',
                 'driver' => 'woocommerce',
-                'currency' => 'JPY',
+                'currency' => 'USD',
                 'url' => env('WOOCOMMERCE_JP_URL'),
                 'consumer_key' => env('WOOCOMMERCE_JP_KEY'),
                 'consumer_secret' => env('WOOCOMMERCE_JP_SECRET'),

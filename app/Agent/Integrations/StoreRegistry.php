@@ -133,6 +133,10 @@ class StoreRegistry
             accessToken: (string) ($site['access_token'] ?? ''),
             apiVersion: (string) ($site['api_version'] ?? '2024-01'),
             timeout: (int) ($site['timeout'] ?? 15),
+            clientId: isset($site['client_id']) ? (string) $site['client_id'] : null,
+            clientSecret: isset($site['client_secret']) ? (string) $site['client_secret'] : null,
+            // 站点 name 作为 token 缓存隔离键，多站点互不串 token
+            tokenCacheKey: (string) ($site['name'] ?? ''),
         );
     }
 

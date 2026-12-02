@@ -107,6 +107,31 @@ curl -X DELETE http://localhost:8000/api/agent/session/demo
 - `storage/logs/agent-*.log`：LLM 调用耗时、prompt/completion tokens、失败信息、最大步数命中
 - `tool_calls_log` 表：每次工具调用的参数、结果、耗时和成功状态
 
+## 独立站数据接入（Phase 5）
+
+把 Agent 接到真实独立站：一个项目可同时挂多个 Shopify / WooCommerce 店铺，Agent 用自然语言切换站点后即可查询商品、订单、库存、物流。
+
+**核心文件**：
+
+- `app/Agent/Integrations/StoreProviderInterface.php`：统一能力契约（商品、订单、库存、运费、物流）
+- `app/Agent/Integrations/ShopifyProvider.php` / `WooCommerceProvider.php` / `MockStoreProvider.php`：三种 driver 实现
+- `app/Agent/Integrations/CacheStoreProvider.php`：分层 TTL 缓存装饰器，包裹每个真实 Provider
+- `app/Agent/Integrations/StoreRegistry.php`：按站点名解析 Provider，含 Webhook 入口
+
+**三种 driver**：
+
+| driver | 说明 |
+|--------|------|
+| `mock` | 本地假数据，开箱即用，适合无真实店铺时跑通全链路 |
+| `shopify` | Shopify Admin REST API |
+| `woocommerce` | WooCommerce REST API v3 |
+
+**配置入口**：站点在 `config/services.php` 的 `store.sites` 注册，凭证放 `.env`，用 `STORE_DEFAULT` 选默认站点。
+
+> ⚠️ Shopify 自 2026-01 起不再发放永久 token，新应用须用 Client Credentials（token 24 小时自动刷新）；`ShopifyProvider` 已内置自动刷新，调用方无感知。
+
+完整的凭证申请步骤、所需 API Scopes、Webhook 配置、Token 刷新机制和常见问题排查见 [独立站接入配置文档](docs/store-integration-setup.md)。
+
 ## 飞书助手（Phase 6）
 
 把 Agent 接入飞书群机器人：群里 @机器人 即可对话，商品、订单、运费会以卡片回复。
@@ -121,6 +146,8 @@ FEISHU_VERIFICATION_TOKEN=xxx
 FEISHU_ENCRYPT_KEY=
 # 可选：长连接模式使用的 Node 可执行文件，默认 node
 FEISHU_WS_NODE_BINARY=node
+# 可选：长连接未就绪超时（毫秒），默认 15000
+FEISHU_WS_READY_TIMEOUT_MS=15000
 ```
 
 `FEISHU_EVENT_MODE` 可选 `webhook` / `websocket`，默认 `webhook`，两种模式只启用其中一种。
