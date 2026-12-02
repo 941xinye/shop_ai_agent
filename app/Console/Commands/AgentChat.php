@@ -3,6 +3,8 @@
 namespace App\Console\Commands;
 
 use App\Agent\CustomerServiceAgent;
+use App\Agent\PlannerAgent;
+use App\Agent\RouterAgent;
 use App\Agent\SessionManager;
 use App\Agent\UserProfileManager;
 use Illuminate\Console\Command;
@@ -13,23 +15,49 @@ class AgentChat extends Command
     protected $signature = 'agent:chat
                             {--session=default : 会话 ID，不同用户使用不同 ID}
                             {--reset : 清空当前会话的历史消息}
-                            {--stream : 流式输出，边生成边显示}';
+                            {--stream : 流式输出，边生成边显示}
+                            {--mode=react : 运行模式：react / planner / router}';
 
-    protected $description = '与最小工具调用 Agent 对话（输入 exit 退出）';
+    protected $description = '与工具调用 Agent 对话（输入 exit 退出）';
 
-    public function handle(CustomerServiceAgent $agent, SessionManager $sessions, UserProfileManager $profiles): int
-    {
+    public function handle(
+        CustomerServiceAgent $agent,
+        PlannerAgent $planner,
+        RouterAgent $router,
+        SessionManager $sessions,
+        UserProfileManager $profiles,
+    ): int {
         $sessionId = (string) $this->option('session');
+        $mode = (string) $this->option('mode');
 
-        if ($this->option('reset')) {
-            $sessions->reset($sessionId);
-            $profiles->reset($sessionId);
-            $this->info("已清空会话 [{$sessionId}]。");
+        if (! in_array($mode, ['react', 'planner', 'router'], true)) {
+            $this->error("未知模式：{$mode}，可选 react / planner / router。");
+
+            return self::FAILURE;
         }
 
-        $this->info("当前会话：{$sessionId}");
+        if ($this->option('reset')) {
+            if ($mode === 'router') {
+                $router->reset($sessionId);
+                $this->info("已清空会话 [{$sessionId}]。");
+            } elseif ($mode === 'react') {
+                $sessions->reset($sessionId);
+                $profiles->reset($sessionId);
+                $this->info("已清空会话 [{$sessionId}]。");
+            } else {
+                $this->warn('planner 模式没有持久会话，无需清空。');
+            }
+        }
 
-        $this->info('输入问题，exit 退出。试试：A1001 到哪了？有蓝牙耳机吗？寄到美国 1.5 公斤运费多少？WELCOME10 能用吗？');
+        $this->info("当前会话：{$sessionId}（模式：{$mode}）");
+
+        $hints = [
+            'react' => '试试：A1001 到哪了？有蓝牙耳机吗？寄到美国 1.5 公斤运费多少？退货政策是什么？',
+            'planner' => '试试：帮我对比蓝牙耳机和 LED 台灯的价格、库存和退货政策，并算一下寄到美国 1 公斤的运费。',
+            'router' => '试试：A1001 到哪了？/ 有蓝牙耳机吗？/ 统计一下订单和物流情况。/ 我要投诉，转人工。',
+        ];
+
+        $this->info($hints[$mode]);
 
         while (true) {
             $this->output->write('你: ');
@@ -67,7 +95,45 @@ class AgentChat extends Command
             };
 
             try {
-                if ($this->option('stream')) {
+                if ($mode === 'planner') {
+                    $run = $planner->execute(
+                        $input,
+                        function (array $plan): void {
+                            $this->line('  [计划]');
+
+                            foreach ($plan as $index => $step) {
+                                $this->line(sprintf('    %d. %s', $index + 1, $step['title']));
+                            }
+                        },
+                        function (int $index, array $step, string $result): void {
+                            $this->line(sprintf('  [步骤 %d] %s -> %s', $index + 1, $step['title'], $result));
+                        },
+                        $onToolCall,
+                    );
+
+                    $this->line('助手: '.$run['answer']);
+                } elseif ($mode === 'router') {
+                    $route = $router->route($input, $sessionId);
+                    $this->line(sprintf('  [路由] %s（%s）', $route['agent'], $route['reason']));
+
+                    if ($this->option('stream')) {
+                        $this->output->write('助手: ');
+
+                        $router->dispatch($sessionId, $route, $input, function (string $chunk): void {
+                            $this->output->write($chunk);
+                            flush();
+                        }, function (string $name, string $arguments, array $result) use ($onToolCall): void {
+                            $this->newLine();
+                            $onToolCall($name, $arguments, $result);
+                            $this->output->write('助手: ');
+                        });
+
+                        $this->newLine();
+                    } else {
+                        $answer = $router->dispatch($sessionId, $route, $input, null, $onToolCall);
+                        $this->line('助手: '.$answer);
+                    }
+                } elseif ($this->option('stream')) {
                     // 边生成边输出：先打印前缀，工具调用后重新起一行继续流式输出
                     $this->output->write('助手: ');
 

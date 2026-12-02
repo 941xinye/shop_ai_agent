@@ -50,7 +50,7 @@ class CustomerServiceAgentSummarizeTest extends TestCase
             });
 
         $agent = new CustomerServiceAgent($sessions, new ContextCompressor, new ToolRegistry, $llm);
-        $this->assertSame('回答20', $agent->chat('summarize-session', '第20轮'));
+        $this->assertSame('回答20', $agent->chat('summarize-session', '第20轮', null, true));
 
         $this->assertCount(13, $capturedMessages);
         $this->assertSame('系统提示', $capturedMessages[0]['content']);

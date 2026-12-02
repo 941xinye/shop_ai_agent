@@ -21,6 +21,24 @@ class ToolRegistry
         $this->tools[$tool->name()] = $tool;
     }
 
+    /**
+     * 按名称复制一份子集，供专职 Agent 只暴露自己需要的工具。
+     *
+     * @param  array<int, string>  $names
+     */
+    public function only(array $names): self
+    {
+        $selected = [];
+
+        foreach ($names as $name) {
+            if (isset($this->tools[$name])) {
+                $selected[$name] = $this->tools[$name];
+            }
+        }
+
+        return new self(array_values($selected));
+    }
+
     public function definitions(): array
     {
         return array_values(array_map(

@@ -20,4 +20,13 @@ return [
 
     // 用户画像缓存时长（分钟）。画像比会话活得久一点，避免会话过期后身份信息立刻丢失
     'profile_ttl_minutes' => (int) env('LLM_PROFILE_TTL_MINUTES', 1440),
+
+    // Phase 3：工具报错后是否追加反思提示，让模型显式选择重试/换工具/如实告知
+    'reflection_enabled' => (bool) env('LLM_REFLECTION_ENABLED', true),
+
+    // Phase 3：Planner 最多执行几个步骤（防止计划过长）
+    'planner_max_steps' => (int) env('LLM_PLANNER_MAX_STEPS', 6),
+
+    // Phase 3：知识库检索默认返回段落数
+    'knowledge_limit' => (int) env('LLM_KNOWLEDGE_LIMIT', 3),
 ];

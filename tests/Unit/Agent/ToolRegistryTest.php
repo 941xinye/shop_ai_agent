@@ -56,7 +56,19 @@ class ToolRegistryTest extends TestCase
         $this->assertSame(['error' => '未知工具：missing'], $registry->execute('missing', []));
     }
 
-    public function test_application_registers_all_six_business_tools(): void
+    public function test_only_returns_a_named_subset_and_ignores_unknown_names(): void
+    {
+        $registry = app(ToolRegistry::class);
+
+        $names = array_column(
+            array_column($registry->only(['query_order', 'search_knowledge', 'missing'])->definitions(), 'function'),
+            'name',
+        );
+
+        $this->assertSame(['query_order', 'search_knowledge'], $names);
+    }
+
+    public function test_application_registers_all_business_tools(): void
     {
         if (! class_exists(ToolRegistry::class)) {
             $this->fail('ToolRegistry 尚未实现。');
@@ -71,6 +83,7 @@ class ToolRegistryTest extends TestCase
             'get_return_policy',
             'query_logistics',
             'query_order',
+            'search_knowledge',
             'search_product',
         ], $names);
     }

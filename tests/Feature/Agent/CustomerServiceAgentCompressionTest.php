@@ -40,7 +40,7 @@ class CustomerServiceAgentCompressionTest extends TestCase
         });
 
         $agent = new CustomerServiceAgent($sessions, new ContextCompressor, new ToolRegistry, new LLMClient);
-        $agent->chat('long-session', '第20轮');
+        $agent->chat('long-session', '第20轮', null, true);
 
         $this->assertCount(12, $requestMessages);
         $this->assertSame('系统提示', $requestMessages[0]['content']);
