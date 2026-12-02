@@ -89,20 +89,18 @@ class CustomerServiceAgent
     // 会话状态
     // =====================================================================
 
-    /** @var array<int, array<string, mixed>> 对话上下文，唯一的会话状态 */
-    private array $messages;
+    /** @var array<int, array<string, mixed>> 当前会话的对话上下文 */
+    private array $messages = [];
+
+    private string $sessionId;
 
     /** @var array<int, array<string, mixed>> 工具定义（JSON Schema），每次请求都带给模型 */
     private array $tools;
 
-    public function __construct()
-    {
-        // 第一条永远是 system：定义角色、回答边界，降低模型胡编的概率
-        $this->messages = [[
-            'role' => 'system',
-            'content' => '你是跨境电商客服助手。只依据工具返回值回答，查不到就直说，不要编造。',
-        ]];
-
+    public function __construct(
+        private SessionManager $sessions,
+        private ContextCompressor $compressor,
+    ) {
         // 工具描述就是提示词：模型靠 description 决定调谁、靠 parameters 决定传什么参数。
         // 描述写得越清楚，模型调错工具/漏参数的概率越低（工具设计 > 模型选择）。
         $this->tools = [
@@ -157,10 +155,22 @@ class CustomerServiceAgent
      * $onToolCall 用于观察工具执行过程（CLI 打印 / Web 面板）：
      * fn(string $name, string $argsJson, array $result)
      */
-    public function chat(string $input, ?callable $onToolCall = null): string
+    public function chat(string $sessionId, string $input, ?callable $onToolCall = null): string
     {
+        $this->sessionId = $sessionId;
+        $this->messages = $this->sessions->getMessages($sessionId);
+
+        // 新会话先写入 system prompt，后续请求都从 Cache 恢复完整上下文。
+        if ($this->messages === []) {
+            $this->appendMessage([
+                'role' => 'system',
+                'content' => '你是跨境电商客服助手。只依据工具返回值回答，查不到就直说，不要编造。',
+            ]);
+        }
+
         // 1. 先把用户输入写入 messages，role=user
-        $this->messages[] = ['role' => 'user', 'content' => $input];
+        $this->appendMessage(['role' => 'user', 'content' => $input]);
+        $this->compressIfNeeded();
 
         // max_steps 是保险丝：防止模型陷入"调工具 -> 再调 -> ..."的死循环
         $maxSteps = config('agent.max_steps');
@@ -176,6 +186,8 @@ class CustomerServiceAgent
                 if ($content === '') {
                     throw new RuntimeException('模型返回空回答，对话上下文：'.json_encode($this->messages, JSON_UNESCAPED_UNICODE));
                 }
+
+                $this->appendMessage(['role' => 'assistant', 'content' => $content]);
 
                 return $content;
             }
@@ -195,18 +207,21 @@ class CustomerServiceAgent
 
                 // 6. 工具结果回写：role=tool，tool_call_id 必须和上面那条 tool_call 的 id 一致，
                 //    模型靠它把"结果"和"自己刚才的调用请求"配对。
-                $this->messages[] = [
+                $this->appendMessage([
                     'role' => 'tool',
                     'tool_call_id' => $call['id'] ?? '',
                     'content' => json_encode($result, JSON_UNESCAPED_UNICODE),
-                ];
+                ]);
             }
 
             // 7. 进入下一轮循环：再请求模型，让它基于工具结果继续推理/回答
         }
 
         // 超过 max_steps 仍未收敛，直接中止，避免无限循环拖垮服务
-        return '超过最大步数，已中止。';
+        $answer = '超过最大步数，已中止。';
+        $this->appendMessage(['role' => 'assistant', 'content' => $answer]);
+
+        return $answer;
     }
 
     /**
@@ -267,7 +282,37 @@ class CustomerServiceAgent
             'tool_calls' => $message['tool_calls'],
         ];
 
-        $this->messages[] = $clean;
+        $this->appendMessage($clean);
+    }
+
+    private function compressIfNeeded(): void
+    {
+        $rounds = count(array_filter(
+            $this->messages,
+            fn (array $message): bool => ($message['role'] ?? null) === 'user',
+        ));
+
+        if ($rounds < config('agent.compress_after_rounds')) {
+            return;
+        }
+
+        $compressed = $this->compressor->truncate(
+            $this->messages,
+            config('agent.keep_rounds'),
+        );
+
+        $this->sessions->reset($this->sessionId);
+        $this->messages = [];
+
+        foreach ($compressed as $message) {
+            $this->appendMessage($message);
+        }
+    }
+
+    private function appendMessage(array $message): void
+    {
+        $this->messages[] = $message;
+        $this->sessions->append($this->sessionId, $message);
     }
 
     /**

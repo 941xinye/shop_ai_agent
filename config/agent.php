@@ -9,4 +9,8 @@ return [
     // 单轮对话最多循环几次，防止模型反复调工具
     'max_steps' => (int) env('LLM_MAX_STEPS', 6),
     'timeout' => (int) env('LLM_TIMEOUT', 20),
+
+    // 达到指定轮数后，仅保留 system prompt 和最近几轮完整对话
+    'compress_after_rounds' => (int) env('LLM_COMPRESS_AFTER_ROUNDS', 20),
+    'keep_rounds' => (int) env('LLM_KEEP_ROUNDS', 6),
 ];

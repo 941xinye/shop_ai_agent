@@ -3,18 +3,28 @@
 namespace App\Console\Commands;
 
 use App\Agent\CustomerServiceAgent;
+use App\Agent\SessionManager;
 use Illuminate\Console\Command;
 use Throwable;
 
 class AgentChat extends Command
 {
-    protected $signature = 'agent:chat';
+    protected $signature = 'agent:chat
+                            {--session=default : 会话 ID，不同用户使用不同 ID}
+                            {--reset : 清空当前会话的历史消息}';
 
     protected $description = '与最小工具调用 Agent 对话（输入 exit 退出）';
 
-    public function handle(): int
+    public function handle(CustomerServiceAgent $agent, SessionManager $sessions): int
     {
-        $agent = new CustomerServiceAgent;
+        $sessionId = (string) $this->option('session');
+
+        if ($this->option('reset')) {
+            $sessions->reset($sessionId);
+            $this->info("已清空会话 [{$sessionId}]。");
+        }
+
+        $this->info("当前会话：{$sessionId}");
 
         $this->info('输入问题，exit 退出。试试：A1001 到哪了？有蓝牙耳机吗？寄到美国 1.5 公斤运费多少？WELCOME10 能用吗？');
 
@@ -45,7 +55,7 @@ class AgentChat extends Command
             $start = microtime(true);
 
             try {
-                $answer = $agent->chat($input, function (string $name, string $arguments, array $result): void {
+                $answer = $agent->chat($sessionId, $input, function (string $name, string $arguments, array $result): void {
                     $this->line(sprintf(
                         '  [tool] %s(%s) -> %s',
                         $name,

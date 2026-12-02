@@ -29,7 +29,9 @@
 | **Phase 2** | 对话体验升级 | 流式输出 + 多轮记忆 + 结构化输出 | 3-5天 |
 | **Phase 3** | 架构演进 | Planner + 多Agent协作 + 长期记忆(RAG) | 5-7天 |
 | **Phase 4** | 生产化落地 | 数据库持久化 + 队列 + 监控 + API | 5-7天 |
-| **Phase 5** | 业务实战 | 外贸电商场景完整Agent | 5-7天 |
+| **Phase 5** | 接入独立站数据 | Shopify/WooCommerce 真实商品/订单/库存接入 | 3-5天 |
+| **Phase 6** | 接入飞书助手 | 飞书机器人 + 事件订阅 + 卡片交互 | 3-5天 |
+| **Phase 7** | 业务实战 | 外贸电商场景完整Agent（含独立站+飞书） | 5-7天 |
 
 ---
 
@@ -358,7 +360,221 @@ DELETE /api/agent/session/{id} — 清除会话
 
 ---
 
-## Phase 5：业务实战（5-7天）
+## Phase 5：接入独立站数据（3-5天）
+
+### 目标
+把 Agent 从"只能回答硬编码问题"升级为"能读取真实独立站数据的智能客服"——打通 Shopify 或 WooCommerce 的核心 API。
+
+### 选型建议
+
+| 平台 | 难度 | 适用场景 | API 鉴权方式 |
+|------|------|----------|-------------|
+| **Shopify** | 中 | 面试高频，生态好 | Admin API Key + Secret |
+| **WooCommerce** | 低 | 自建站，简单直接 | REST API Basic Auth |
+| **同时接两个** | 高 | 展示适配能力 | 统一 Provider 接口 |
+
+**建议从 Shopify 起步**，因为：
+- 外贸电商面试高频考点
+- `laravel/shopify` 社区有现成包
+- 可以用 Shopify Partner 账号创建 Development Store 免费测试
+
+### Step 5.1：独立站 API 客户端封装
+
+创建统一的 Provider 接口：
+
+```php
+// app/Agent/Integrations/StoreProviderInterface.php
+interface StoreProviderInterface
+{
+    public function getProducts(array $filters = []): array;
+    public function getProduct(string $productId): array;
+    public function getOrders(array $filters = []): array;
+    public function getOrder(string $orderId): array;
+    public function getInventory(string $productId): array;
+    public function getShippingRates(array $params): array;
+}
+```
+
+分别实现：
+- `ShopifyProvider` — 用 Shopify Admin API
+- `WooCommerceProvider` — 用 WooCommerce REST API
+
+**配置管理**：`.env` 里存各平台 Key/Secret，用 `config/services.php` 读取：
+```env
+SHOPIFY_DOMAIN=xxx.myshopify.com
+SHOPIFY_ACCESS_TOKEN=shpat_xxx
+WOOCOMMERCE_URL=https://yourstore.com
+WOOCOMMERCE_KEY=ck_xxx
+WOOCOMMERCE_SECRET=cs_xxx
+```
+
+### Step 5.2：真实数据工具对接
+
+把 Phase 0 扩展的硬编码工具替换为真实 API 调用：
+
+| 原有工具 | 改造成 |
+|----------|--------|
+| `search_product`（硬编码） | 调 `StoreProvider::getProducts()` 搜索 |
+| `query_order`（硬编码） | 调 `StoreProvider::getOrder()` 查真实订单 |
+| `calculate_shipping`（硬编码） | 调 `StoreProvider::getShippingRates()` |
+| ~~`apply_coupon`~~ | 暂时去掉或保留 mock（优惠券逻辑平台差异大） |
+| **新增** `check_inventory` | 调 `StoreProvider::getInventory()` 查库存 |
+| **新增** `get_product_details` | 调 `StoreProvider::getProduct()` 拿详情 |
+
+**关键设计**：工具层不直接依赖具体平台，而是注入 `StoreProviderInterface`，方便切换。
+
+### Step 5.3：数据缓存与同步
+
+**问题**：独立站 API 调用有频率限制，且实时拉取慢。
+
+**方案**：商品/库存数据本地缓存：
+```php
+// 商品列表缓存 10 分钟
+Cache::remember('shop_products', now()->addMinutes(10), function() {
+    return $this->provider->getProducts();
+});
+
+// 库存查询实时（库存敏感）
+$stock = $this->provider->getInventory($productId);
+Cache::put("stock_{$productId}", $stock, now()->addMinute());
+```
+
+### Step 5.4：Webhook 事件处理（进阶）
+
+让独立站的真实事件反向推送到 Agent 服务：
+
+```
+Shopify Webhook → /webhook/shopify/orders/create
+    → 触发 AgentChatJob：通知用户有新订单
+    → 或写入数据库，供后续查询
+```
+
+实现要点：
+- 验证 Webhook 签名（防止伪造请求）
+- 队列异步处理，Webhook 快速返回 200
+- 记录 Webhook 日志，方便排查
+
+### 验收标准
+- [ ] 能用 CLI `agent:chat` 问出独立站真实商品列表
+- [ ] 订单查询返回真实订单号和状态
+- [ ] 换独立站平台（Shopify ↔ WooCommerce）只需改配置，不改工具代码
+- [ ] API 调用有缓存，连续问同一个商品不会重复打接口
+
+---
+
+## Phase 6：接入飞书助手（3-5天）
+
+### 目标
+让 Agent 不只是在 CLI 和 API 里跑——把它变成一个飞书群里的机器人，用户在飞书里 @机器人 就能和 Agent 对话。
+
+### Step 6.1：飞书应用创建与鉴权
+
+1. 在 [飞书开放平台](https://open.feishu.cn) 创建企业自建应用
+2. 开启机器人能力，拿到 `App ID` 和 `App Secret`
+3. 配置事件订阅：
+   - 请求地址：`https://yourdomain.com/webhook/feishu`
+   - 事件类型：`im.message.receive_v1`（接收消息）
+   - 验证方式：配置 `Encrypt Key` 和 `Verification Token`
+
+**Laravel 端配置**：
+```env
+FEISHU_APP_ID=cli_xxx
+FEISHU_APP_SECRET=xxx
+FEISHU_VERIFICATION_TOKEN=xxx
+FEISHU_ENCRYPT_KEY=xxx
+```
+
+### Step 6.2：消息接收与响应
+
+飞书消息流转：
+
+```
+用户在飞书发消息 → 飞书服务器 POST 到 /webhook/feishu
+    → 验证签名 + 解密（如果配置了 Encrypt Key）
+    → 提取用户消息内容
+    → 创建/复用 Agent Session
+    → 触发 AgentChatJob（Phase 4 的队列）
+    → Agent 返回结果 → 调用飞书消息发送 API 回复用户
+```
+
+核心类设计：
+```php
+// app/Agent/Integrations/FeishuBot.php
+class FeishuBot
+{
+    public function handleIncoming(array $event): void;  // 接收消息
+    public function replyText(string $chatId, string $text): void;
+    public function replyCard(string $chatId, array $card): void;
+    private function getTenantAccessToken(): string;     // 缓存 2 小时
+}
+```
+
+**注意事项**：
+- 飞书要求 3 秒内响应 Webhook，Agent 调用必须走队列异步
+- 用 `event_id` 做幂等校验（飞书可能重试）
+- Tenant Access Token 缓存 2 小时（不要每次都换）
+
+### Step 6.3：卡片消息交互
+
+用飞书卡片消息替代纯文本回复，展示结构化数据：
+
+| 场景 | 卡片内容 |
+|------|----------|
+| 商品搜索结果 | 商品图片 + 价格 + 库存 + 「查看详情」按钮 |
+| 订单查询 | 订单号 + 状态 + 物流轨迹 + 「催发货」按钮 |
+| 运费计算 | 目的地 + 重量 + 运费 + 预计时效 |
+| 转人工 | 确认卡片 + 填写原因 + 提交 |
+
+卡片模板示例（商品列表）：
+```json
+{
+  "config": {"wide_screen_mode": true},
+  "header": {"title": {"tag": "plain_text", "content": "搜索结果：耳机"}},
+  "elements": [
+    {"tag": "img", "img_key": "...", "alt": {"tag": "plain_text", "content": "商品图"}},
+    {"tag": "div", "text": {"tag": "lark_md", "content": "**Sony WH-1000XM5**\n价格：¥2,499  库存：23"}},
+    {"tag": "action", "actions": [
+      {"tag": "button", "text": {"tag": "plain_text", "content": "查看详情"}, "type": "primary"}
+    ]}
+  ]
+}
+```
+
+**点击按钮回调**：按钮点击会触发另一个事件，走 `/webhook/feishu/card` → 更新原卡片或发送新消息。
+
+### Step 6.4：会话管理适配
+
+飞书场景的 Session 设计：
+```
+session_id 生成规则：feishu_{chat_id}_{user_id}
+
+群聊 @机器人：session 按 chat_id 隔离（群里共享上下文？或按 user_id 隔离）
+单聊：session 按 user_id 隔离
+```
+
+建议群聊按 `chat_id + user_id` 隔离（避免多人对话上下文串味）。
+
+### Step 6.5：指令扩展（可选）
+
+让机器人支持斜杠指令：
+```
+/help           — 列出能做什么
+/order <单号>   — 直接查订单（跳过意图识别）
+/product <关键词> — 直接搜商品
+/reset          — 重置当前会话
+```
+
+实现方式：在消息处理入口先判断是否以 `/` 开头，是则走快速路径调用对应工具，否则走完整 Agent 循环。
+
+### 验收标准
+- [ ] 飞书群里 @机器人 提问，Agent 能正确回复
+- [ ] 商品搜索结果以卡片形式展示
+- [ ] 3 秒内响应 Webhook，不被飞书判定超时
+- [ ] 不同用户在同一个群里的对话互不干扰
+
+---
+
+## Phase 7：业务实战（5-7天）
 
 ### 目标
 挑一个外贸电商场景，把前面堆的积木串起来，做一个可演示的完整 Agent。
@@ -369,27 +585,31 @@ DELETE /api/agent/session/{id} — 清除会话
 
 | 优先级 | 功能 | 用到的组件 |
 |--------|------|-----------|
-| P0 | 订单查询 + 物流追踪 | Phase 0 已有 |
+| P0 | 订单查询 + 物流追踪 | Phase 0 已有 + Phase 5 真实数据 |
 | P0 | 退货政策解答 | Phase 0 已有 |
-| P1 | 商品搜索与推荐 | Phase 1 工具扩展 |
-| P1 | 运费计算 | Phase 0 扩展 |
-| P1 | 优惠券/促销查询 | Phase 0 扩展 |
+| P0 | 商品搜索（真实独立站数据） | Phase 5 StoreProvider |
+| P1 | 运费计算 | Phase 0 扩展 + Phase 5 真实运费 |
+| P1 | 库存查询 | Phase 5 Inventory 工具 |
+| P1 | 商品详情页（图片/描述） | Phase 5 Product 工具 |
 | P2 | 多轮记忆（用户画像） | Phase 2 |
 | P2 | 流式对话接口 | Phase 2 |
 | P2 | 知识库 FAQ | Phase 3 RAG |
+| P2 | 飞书群机器人对话 | Phase 6 FeishuBot |
+| P2 | 飞书卡片消息（商品/订单） | Phase 6 卡片模板 |
 | P3 | 转人工判断 | Phase 3 Router |
 | P3 | 情绪检测 + 安抚 | 结构化输出 |
 
 ### 面试演示建议
 
-准备一个 CLI demo + 一个 Web demo：
+准备三个 demo：
 1. **CLI demo**：`php artisan agent:chat` 展示完整 ReAct 过程（工具调用可视化）
 2. **Web demo**：简单前端页，展示流式对话效果
+3. **飞书 demo**：在飞书群里 @机器人 提问，展示真实独立站数据的卡片回复（Phase 5 + Phase 6 联动）
 
 ### 验收标准
-- [ ] 用户 5 种典型问题都能正确解答
+- [ ] 用户 5 种典型问题都能正确解答（真实独立站数据）
 - [ ] 关键路径的 tool_call 不超过 3 步（验证工具设计合理）
-- [ ] 能现场演示 CLI 循环 + Web 流式
+- [ ] 能现场演示 CLI 循环 + Web 流式 + 飞书卡片交互
 
 ---
 
@@ -403,6 +623,12 @@ DELETE /api/agent/session/{id} — 清除会话
 | [LangChain Agent 概念](https://python.langchain.com/docs/concepts/agents/) | 文档 | Phase 3（参考，但别先学框架） |
 | [Laravel HTTP Client](https://laravel.com/docs/http-client) | 文档 | 全程 |
 | [Laravel Queue](https://laravel.com/docs/queues) | 文档 | Phase 4 |
+| [Shopify Admin API 文档](https://shopify.dev/docs/api/admin-rest) | 官方 | Phase 5 |
+| [WooCommerce REST API 文档](https://woocommerce.github.io/woocommerce-rest-api-docs/) | 官方 | Phase 5 |
+| [Shopify 开放平台 Partner 注册](https://partners.shopify.com/) | 官网 | Phase 5（创建 Development Store） |
+| [飞书开放平台文档](https://open.feishu.cn/document/) | 官方 | Phase 6 |
+| [飞书卡片消息模板搭建](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-description) | 官方 | Phase 6 |
+| [飞书事件订阅配置](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/events/receive) | 官方 | Phase 6 |
 
 ---
 
