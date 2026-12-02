@@ -50,6 +50,27 @@ return [
     | 数据查询自动走目标站点的 Provider。
     |
     */
+    /*
+    |--------------------------------------------------------------------------
+    | 飞书应用（Phase 6）
+    |--------------------------------------------------------------------------
+    |
+    | 企业自建应用的鉴权与事件订阅配置：
+    |   - app_id / app_secret        : 换取 tenant_access_token
+    |   - verification_token         : 事件回调的校验 token（防伪造）
+    |   - encrypt_key                : 事件加密密钥，留空表示不加密
+    |   - base_url                   : 开放平台地址，一般无需修改
+    |
+    */
+    'feishu' => [
+        'app_id' => env('FEISHU_APP_ID'),
+        'app_secret' => env('FEISHU_APP_SECRET'),
+        'verification_token' => env('FEISHU_VERIFICATION_TOKEN'),
+        'encrypt_key' => env('FEISHU_ENCRYPT_KEY'),
+        'base_url' => env('FEISHU_BASE_URL', 'https://open.feishu.cn'),
+        'timeout' => (int) env('FEISHU_TIMEOUT', 10),
+    ],
+
     'store' => [
         'default' => env('STORE_DEFAULT', null), // 默认选中站点名；null = 首次使用需手动选
         'cache_enabled' => (bool) env('STORE_CACHE_ENABLED', true),
@@ -73,6 +94,7 @@ return [
                 'access_token' => env('SHOPIFY_US_ACCESS_TOKEN'),
                 'api_version' => env('SHOPIFY_API_VERSION', '2024-01'),
                 'timeout' => (int) env('SHOPIFY_TIMEOUT', 15),
+                'webhook_secret' => env('SHOPIFY_US_WEBHOOK_SECRET'),
             ],
 
             // Shopify 示例 —— 欧洲站
@@ -85,6 +107,7 @@ return [
                 'access_token' => env('SHOPIFY_EU_ACCESS_TOKEN'),
                 'api_version' => env('SHOPIFY_API_VERSION', '2024-01'),
                 'timeout' => (int) env('SHOPIFY_TIMEOUT', 15),
+                'webhook_secret' => env('SHOPIFY_EU_WEBHOOK_SECRET'),
             ],
 
             // WooCommerce 示例 —— 日本站
@@ -97,6 +120,7 @@ return [
                 'consumer_key' => env('WOOCOMMERCE_JP_KEY'),
                 'consumer_secret' => env('WOOCOMMERCE_JP_SECRET'),
                 'timeout' => (int) env('WOOCOMMERCE_TIMEOUT', 15),
+                'webhook_secret' => env('WOOCOMMERCE_JP_WEBHOOK_SECRET'),
             ],
         ],
     ],
