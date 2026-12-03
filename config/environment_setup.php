@@ -13,6 +13,7 @@ return [
         // 一键建站成功后在测试环境写入的站点配置（合并进 services.store.sites）
         'store_sites_path' => env('ENV_TEST_STORE_SITES_PATH', ''),
         // 新建站点使用的模板站点目录；留空时按 /www/wwwroot/{domain} 推导
+        // 默认模板站优先级：「设置模板站」登记的标记 > 本配置；都不可用时首次建站从头安装并登记为模板站
         'site_template_path' => env('ENV_TEST_SITE_TEMPLATE_PATH', ''),
         // 模板站点域名，用于复制对应的宝塔 Nginx 配置；留空时使用 domain
         'site_template_domain' => env('ENV_TEST_SITE_TEMPLATE_DOMAIN', ''),

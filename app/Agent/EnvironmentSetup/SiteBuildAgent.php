@@ -8,16 +8,24 @@ use App\Models\EnvironmentSetupRun;
 use App\Models\SiteBuildRun;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
+use Throwable;
 
 /**
  * 一键建站入口：与环境搭建完全分开，先校验环境就绪，再进入建站步骤。
  */
 class SiteBuildAgent
 {
+    /**
+     * 模板站域名必须至少带一级后缀，拒绝 IP、空格与连续点号。
+     */
+    private const DOMAIN_PATTERN = '/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/';
+
     public function __construct(
         private readonly FeishuClient $client,
         private readonly SiteBuildCardBuilder $cards,
         private readonly TestStoreSiteSetup $siteSetup,
+        private readonly EnvironmentSiteCatalog $catalog,
+        private readonly SiteTemplateSetter $templateSetter,
     ) {}
 
     public function handleText(string $sessionId, string $text, string $chatId, string $messageId, string $userId): bool
@@ -35,6 +43,12 @@ class SiteBuildAgent
 
             $label = $switchedEnvironment === 'test' ? '测试环境' : '正式环境';
             $this->client->replyText($messageId, "已切换默认建站环境：{$label}。后续一键建站将持续使用该环境，直到下次切换。");
+
+            return true;
+        }
+
+        if (preg_match('/^设置模板站\s*(.*)$/u', trim($text), $matches) === 1) {
+            $this->setDefaultTemplateSite($messageId, trim((string) ($matches[1] ?? '')));
 
             return true;
         }
@@ -213,6 +227,53 @@ class SiteBuildAgent
                 'confirmation_expires_at' => null,
                 'finished_at' => now(),
             ]);
+    }
+
+    /**
+     * 按站点标识把测试环境中的已有站点设为默认模板站。
+     *
+     * 未选择模板站的一键建站会使用该默认模板；设置结果持久化在服务器标记文件中。
+     */
+    private function setDefaultTemplateSite(string $messageId, string $name): void
+    {
+        if ($name === '') {
+            $this->client->replyText($messageId, '请回复要设为默认模板站的站点标识，例如：设置模板站 local。');
+
+            return;
+        }
+
+        $matches = $this->catalog->findByName('test', $name);
+
+        if ($matches === []) {
+            $this->client->replyText($messageId, "未找到站点标识 {$name}，请先通过「环境站点列表」确认可用站点。");
+
+            return;
+        }
+
+        $domain = $this->hostOfUrl((string) ($matches[0]['url'] ?? ''));
+
+        if ($domain === '' || preg_match(self::DOMAIN_PATTERN, $domain) !== 1) {
+            $this->client->replyText($messageId, "站点 {$name} 的访问地址不合法，无法设为模板站。");
+
+            return;
+        }
+
+        try {
+            $this->templateSetter->setDefault($domain);
+        } catch (Throwable $e) {
+            $this->client->replyText($messageId, '设置模板站失败：'.($e->getMessage() !== '' ? $e->getMessage() : '未知错误'));
+
+            return;
+        }
+
+        $this->client->replyText($messageId, "已将站点 {$name} 设为默认模板站（{$domain}），后续一键建站未选择模板站时使用该站点。");
+    }
+
+    private function hostOfUrl(string $url): string
+    {
+        $host = parse_url($url, PHP_URL_HOST);
+
+        return is_string($host) ? mb_strtolower($host) : '';
     }
 
     /**

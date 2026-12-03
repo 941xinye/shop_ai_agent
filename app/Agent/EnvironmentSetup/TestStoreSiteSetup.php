@@ -11,7 +11,8 @@ use Throwable;
  * 测试环境就绪后的新站点创建流程。
  *
  * 流程：飞书依次询问域名、站点标识与展示名 → 校验域名格式、唯一性与解析地址
- * → 在目标服务器创建站点 → 写入自动生成的站点配置文件 → 收口建站任务。
+ * → 在目标服务器创建站点（无模板时从头安装并登记为模板站）→ 写入自动生成的
+ * 站点配置文件 → 收口建站任务。
  * 正式环境不走此流程，由用户在 config/services.php 手动添加。
  */
 class TestStoreSiteSetup
@@ -21,6 +22,8 @@ class TestStoreSiteSetup
     public const STEP_NAME = 'site_name';
 
     public const STEP_LABEL = 'site_label';
+
+    public const STEP_TEMPLATE = 'site_template';
 
     /**
      * 域名必须是至少带一级后缀的主机名，拒绝 IP、空格、协议残留与连续点号。
@@ -69,6 +72,7 @@ class TestStoreSiteSetup
             self::STEP_DOMAIN => $this->acceptDomain($run, $text, $messageId),
             self::STEP_NAME => $this->acceptName($run, trim($text), $messageId),
             self::STEP_LABEL => $this->acceptLabel($run, trim($text), $messageId),
+            self::STEP_TEMPLATE => $this->acceptTemplate($run, trim($text), $messageId),
             default => null,
         };
     }
@@ -171,13 +175,77 @@ class TestStoreSiteSetup
         $parameters['site_label'] = $label;
         $run->forceFill([
             'parameters' => $parameters,
+            'wizard_step' => self::STEP_TEMPLATE,
+        ])->save();
+
+        $names = array_values(array_filter(array_unique(array_map(
+            static fn (array $site): string => (string) ($site['name'] ?? ''),
+            $this->catalog->list('test'),
+        ))));
+
+        $hint = $names === [] ? '' : '可选站点标识：'.implode('、', array_slice($names, 0, 10)).'。';
+        $this->client->replyText($messageId, '请选择模板站：回复站点标识，或回复「默认」使用默认模板站。'.$hint);
+    }
+
+    /**
+     * 选择本次建站使用的模板站；回复「默认」时不指定模板，由服务器使用默认模板站。
+     */
+    private function acceptTemplate(SiteBuildRun $run, string $input, string $messageId): void
+    {
+        if ($input === '' || in_array(mb_strtolower($input), ['默认', 'default', '跳过', 'skip'], true)) {
+            $this->dispatchProvisioning($run, $messageId, null);
+
+            return;
+        }
+
+        $matches = $this->catalog->findByName('test', $input);
+
+        if ($matches === []) {
+            $this->client->replyText($messageId, "未找到站点标识 {$input}，请重新回复模板站标识，或回复「默认」使用默认模板站。");
+
+            return;
+        }
+
+        $templateDomain = $this->hostOfUrl((string) ($matches[0]['url'] ?? ''));
+        $siteDomain = (string) (($run->parameters ?? [])['site_domain'] ?? '');
+
+        if ($templateDomain === '' || preg_match(self::DOMAIN_PATTERN, $templateDomain) !== 1) {
+            $this->client->replyText($messageId, "模板站 {$input} 的访问地址不合法，请重新回复或回复「默认」。");
+
+            return;
+        }
+
+        if ($templateDomain === $siteDomain) {
+            $this->client->replyText($messageId, '新站点不能使用自身作为模板站，请重新回复或回复「默认」。');
+
+            return;
+        }
+
+        $this->dispatchProvisioning($run, $messageId, $templateDomain);
+    }
+
+    /**
+     * 模板站确定后进入队列创建；未选择模板时不写入参数，按默认模板站处理。
+     */
+    private function dispatchProvisioning(SiteBuildRun $run, string $messageId, ?string $templateDomain): void
+    {
+        $parameters = $run->parameters ?? [];
+
+        if ($templateDomain === null) {
+            unset($parameters['site_template_domain']);
+        } else {
+            $parameters['site_template_domain'] = $templateDomain;
+        }
+
+        $run->forceFill([
+            'parameters' => $parameters,
             'status' => 'provisioning',
             'wizard_step' => null,
         ])->save();
 
         // 复制文件、导入数据库与重载 Nginx 耗时较长，必须离开飞书 Webhook 线程
         ProvisionSiteBuildJob::dispatch($run->uuid);
-        $this->client->replyText($messageId, "正在创建站点 {$domain}，完成后会发送结果。");
+        $this->client->replyText($messageId, '正在创建站点 '.(string) ($parameters['site_domain'] ?? '').'，完成后会发送结果。');
     }
 
     /**
@@ -189,6 +257,7 @@ class TestStoreSiteSetup
         $name = (string) ($parameters['site_name'] ?? '');
         $domain = (string) ($parameters['site_domain'] ?? '');
         $label = (string) ($parameters['site_label'] ?? '');
+        $templateDomain = (string) ($parameters['site_template_domain'] ?? '');
 
         if ($run->status !== 'provisioning' || $name === '' || $domain === '' || $label === '') {
             return;
@@ -196,7 +265,7 @@ class TestStoreSiteSetup
 
         try {
             // 先创建服务器站点，成功后才写入配置，避免出现无法访问的站点记录
-            $this->provisioner->provision($domain, $name);
+            $provisioned = $this->provisioner->provision($domain, $name, $templateDomain !== '' ? $templateDomain : null);
         } catch (Throwable $e) {
             $this->failProvisioning($run, $e->getMessage() !== '' ? $e->getMessage() : '服务器站点创建失败');
 
@@ -241,7 +310,9 @@ class TestStoreSiteSetup
             $name,
             $label,
             (string) $site['url'],
-        ));
+        ).(($provisioned['template_created'] ?? false) === true
+            ? "\n未发现可用的站点模板，本次已从头安装 WordPress/WooCommerce，并将该站点设为模板站，后续建站将复用该模板。"
+            : ''));
     }
 
     private function failProvisioning(SiteBuildRun $run, string $reason): void

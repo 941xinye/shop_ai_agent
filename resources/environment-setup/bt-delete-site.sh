@@ -3,6 +3,8 @@ set -Eeuo pipefail
 
 DOMAIN={{domain}}
 SITE_ROOT="/www/wwwroot/$DOMAIN"
+# 一键建站自动登记的模板站标记；删除模板站时同步清理
+TEMPLATE_STATE_FILE="/www/wwwroot/.shopagent-site-template"
 
 if [[ "$(id -u)" -ne 0 ]]; then
     echo "需要 root 或已配置 NOPASSWD sudo 的部署账号" >&2
@@ -107,6 +109,14 @@ fi
 rm -f "/etc/nginx/sites-enabled/$DOMAIN.conf" "/etc/nginx/sites-available/$DOMAIN.conf"
 rm -f "/www/server/panel/vhost/nginx/$DOMAIN.conf"
 rm -rf "$SITE_ROOT"
+
+# 删除的站点若为自动登记的模板站，同时清除标记，后续建站会重新创建模板
+if [[ -f "$TEMPLATE_STATE_FILE" ]]; then
+    MARKER_DOMAIN="$(sed -nE 's/^domain=(.*)$/\1/p' "$TEMPLATE_STATE_FILE" | head -n1)"
+    if [[ "$MARKER_DOMAIN" == "$DOMAIN" ]]; then
+        rm -f "$TEMPLATE_STATE_FILE"
+    fi
+fi
 
 nginx -t >/dev/null
 systemctl reload nginx

@@ -121,18 +121,51 @@ class BtSiteProvisionerTest extends TestCase
 
     public function test_renders_domain_and_template_into_the_create_script(): void
     {
-        $this->provisioner()->provision('woo-bt-new.test', 'newshop');
+        $result = $this->provisioner()->provision('woo-bt-new.test', 'newshop');
 
+        $this->assertSame(['template_created' => false, 'template_domain' => ''], $result);
         $this->assertCount(1, $this->runner->inputs);
         $script = $this->runner->inputs[0];
         $this->assertStringContainsString('DOMAIN=woo-bt-new.test', $script);
         $this->assertStringContainsString('TEMPLATE_ROOT=/www/wwwroot/woo-bt.test', $script);
         $this->assertStringContainsString('TEMPLATE_DOMAIN=woo-bt.test', $script);
+        $this->assertStringContainsString('TEMPLATE_EXPLICIT=0', $script);
         $this->assertStringContainsString('SITE_ADMIN_USER=newshop', $script);
         $this->assertStringNotContainsString('{{domain}}', $script);
         $this->assertStringNotContainsString('{{template_root}}', $script);
         $this->assertStringNotContainsString('{{template_domain}}', $script);
         $this->assertStringNotContainsString('{{site_name}}', $script);
+    }
+
+    public function test_uses_the_explicitly_selected_template_site(): void
+    {
+        $result = $this->provisioner()->provision('woo-bt-new.test', 'newshop', 'template.test');
+
+        $script = $this->runner->inputs[0];
+        $this->assertStringContainsString('TEMPLATE_ROOT=/www/wwwroot/template.test', $script);
+        $this->assertStringContainsString('TEMPLATE_DOMAIN=template.test', $script);
+        $this->assertStringContainsString('TEMPLATE_EXPLICIT=1', $script);
+        $this->assertSame(['template_created' => false, 'template_domain' => ''], $result);
+    }
+
+    public function test_rejects_an_unsafe_explicit_template_domain(): void
+    {
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('所选模板站域名格式不正确');
+
+        $this->provisioner()->provision('woo-bt-new.test', 'newshop', '../etc');
+    }
+
+    public function test_reports_when_the_site_was_created_as_the_template(): void
+    {
+        $result = $this->provisioner([
+            'successful' => true,
+            'output' => "SHOPAGENT_SITE_TEMPLATE_SOURCE=fresh\nSHOPAGENT_SITE_TEMPLATE=woo-bt-new.test\nSHOPAGENT_SITE_CREATED=woo-bt-new.test\n",
+            'error' => '',
+        ])->provision('woo-bt-new.test', 'newshop');
+
+        $this->assertTrue($result['template_created']);
+        $this->assertSame('woo-bt-new.test', $result['template_domain']);
     }
 
     public function test_fails_when_the_remote_script_returns_failure(): void

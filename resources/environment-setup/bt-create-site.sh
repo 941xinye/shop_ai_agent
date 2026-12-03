@@ -4,8 +4,12 @@ set -Eeuo pipefail
 DOMAIN={{domain}}
 TEMPLATE_ROOT={{template_root}}
 TEMPLATE_DOMAIN={{template_domain}}
+TEMPLATE_EXPLICIT={{template_explicit}}
 SITE_ROOT="/www/wwwroot/$DOMAIN"
+# 自动登记模板站位置；后续建站在配置模板缺失时优先复用该站点
+TEMPLATE_STATE_FILE="/www/wwwroot/.shopagent-site-template"
 NEW_VHOST=""
+TEMPLATE_SOURCE="copy"
 
 if [[ "$(id -u)" -ne 0 ]]; then
     echo "需要 root 或已配置 NOPASSWD sudo 的部署账号" >&2
@@ -23,32 +27,83 @@ case "$SITE_ROOT" in
   *) echo "站点目录不在允许范围内" >&2; exit 22 ;;
 esac
 
-if [[ ! -d "$TEMPLATE_ROOT" || ! -f "$TEMPLATE_ROOT/wp-config.php" ]]; then
-    echo "站点模板不存在或不完整：$TEMPLATE_ROOT" >&2
-    exit 23
-fi
-
-if [[ "$TEMPLATE_ROOT" == "$SITE_ROOT" ]]; then
-    echo "新站点目录不能与模板站点相同" >&2
-    exit 24
-fi
-
 if [[ -e "$SITE_ROOT" ]]; then
     echo "站点目录已存在：$SITE_ROOT" >&2
     exit 25
 fi
 
-# 从模板 wp-config.php 读取数据库名与表前缀；只接受安全标识符
-TEMPLATE_DB="$(sed -nE "s/.*define\([[:space:]]*['\"]DB_NAME['\"][[:space:]]*,[[:space:]]*['\"]([A-Za-z0-9_]+)['\"].*/\1/p" "$TEMPLATE_ROOT/wp-config.php" | head -n1)"
-TABLE_PREFIX="$(sed -nE "s/.*\\\$table_prefix[[:space:]]*=[[:space:]]*['\"]([A-Za-z0-9_]+)['\"].*/\1/p" "$TEMPLATE_ROOT/wp-config.php" | head -n1)"
+# 目录必须存在且包含 wp-config.php 才可作为模板复制
+template_is_valid() {
+    local root="$1"
+    [[ -n "$root" ]] && [[ -d "$root" ]] && [[ -f "$root/wp-config.php" ]]
+}
 
-if [[ -z "$TEMPLATE_DB" ]] || [[ ! "$TEMPLATE_DB" =~ ^[A-Za-z0-9_]+$ ]]; then
-    echo "无法从模板读取数据库名，已停止创建" >&2
-    exit 26
+# 读取自动登记的模板站；标记文件只接受 /www/wwwroot 下的安全路径与合法域名
+read_template_state() {
+    [[ -f "$TEMPLATE_STATE_FILE" ]] || return 1
+
+    local path domain
+    path="$(sed -nE 's/^path=(.*)$/\1/p' "$TEMPLATE_STATE_FILE" | head -n1)"
+    domain="$(sed -nE 's/^domain=(.*)$/\1/p' "$TEMPLATE_STATE_FILE" | head -n1)"
+
+    if [[ ! "$path" =~ ^/www/wwwroot/[A-Za-z0-9._/-]+$ ]] || [[ "$path" == *..* ]]; then
+        return 1
+    fi
+
+    if [[ ! "$domain" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || [[ "$domain" == *..* ]]; then
+        return 1
+    fi
+
+    if ! template_is_valid "$path"; then
+        return 1
+    fi
+
+    TEMPLATE_ROOT="$path"
+    TEMPLATE_DOMAIN="$domain"
+
+    return 0
+}
+
+# 建站时显式选择的模板站必须可用；未显式选择时按默认模板站处理
+if [[ "$TEMPLATE_EXPLICIT" == "1" ]]; then
+    if ! template_is_valid "$TEMPLATE_ROOT"; then
+        echo "所选模板站不存在或不完整：$TEMPLATE_ROOT" >&2
+        exit 23
+    fi
+
+    TEMPLATE_SOURCE="selected"
+else
+    # 默认模板站优先使用显式登记（可由「设置模板站」更改），其次使用配置模板，最后从头创建
+    if read_template_state; then
+        TEMPLATE_SOURCE="marker"
+    elif template_is_valid "$TEMPLATE_ROOT"; then
+        TEMPLATE_SOURCE="copy"
+    else
+        TEMPLATE_SOURCE="fresh"
+    fi
 fi
 
-if [[ -z "$TABLE_PREFIX" ]]; then
-    TABLE_PREFIX="wp_"
+TEMPLATE_DB=""
+TABLE_PREFIX="wp_"
+
+if [[ "$TEMPLATE_SOURCE" != "fresh" ]]; then
+    if [[ "$TEMPLATE_ROOT" == "$SITE_ROOT" ]]; then
+        echo "新站点目录不能与模板站点相同" >&2
+        exit 24
+    fi
+
+    # 从模板 wp-config.php 读取数据库名与表前缀；只接受安全标识符
+    TEMPLATE_DB="$(sed -nE "s/.*define\([[:space:]]*['\"]DB_NAME['\"][[:space:]]*,[[:space:]]*['\"]([A-Za-z0-9_]+)['\"].*/\1/p" "$TEMPLATE_ROOT/wp-config.php" | head -n1)"
+    TABLE_PREFIX="$(sed -nE "s/.*\\\$table_prefix[[:space:]]*=[[:space:]]*['\"]([A-Za-z0-9_]+)['\"].*/\1/p" "$TEMPLATE_ROOT/wp-config.php" | head -n1)"
+
+    if [[ -z "$TEMPLATE_DB" ]] || [[ ! "$TEMPLATE_DB" =~ ^[A-Za-z0-9_]+$ ]]; then
+        echo "无法从模板读取数据库名，已停止创建" >&2
+        exit 26
+    fi
+
+    if [[ -z "$TABLE_PREFIX" ]]; then
+        TABLE_PREFIX="wp_"
+    fi
 fi
 
 if [[ ! "$TABLE_PREFIX" =~ ^[A-Za-z0-9_]+$ ]]; then
@@ -83,14 +138,118 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cp -a "$TEMPLATE_ROOT" "$SITE_ROOT"
+# SQL 经 stdin 传给 mysql，避免数据库密码出现在进程参数中
+mysql <<SQL
+CREATE DATABASE \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS '$DB_USER'@'localhost' IDENTIFIED BY '$DB_PASSWORD';
+ALTER USER '$DB_USER'@'localhost' IDENTIFIED BY '$DB_PASSWORD';
+GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'localhost';
+FLUSH PRIVILEGES;
+SQL
 
-# 用新库信息替换 wp-config.php 中的数据库常量；密码不输出到日志
-WP_CONFIG_PATH="$SITE_ROOT/wp-config.php" \
-NEW_DB_NAME="$DB_NAME" \
-NEW_DB_USER="$DB_USER" \
-NEW_DB_PASSWORD="$DB_PASSWORD" \
-php <<'PHP'
+if [[ "$TEMPLATE_SOURCE" == "fresh" ]]; then
+    # 无站点模板：下载官方 WordPress 并安装到新站点目录，随后登记为模板站
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "服务器缺少 curl，无法从头创建 WordPress" >&2
+        exit 29
+    fi
+
+    WORDPRESS_DOWNLOADED=0
+    for WORDPRESS_URL in "https://cn.wordpress.org/latest-zh_CN.tar.gz" "https://wordpress.org/latest.tar.gz"; do
+        # 上一次下载可能留下半成品，重试前先清理
+        rm -rf "$SITE_ROOT"
+        mkdir -p "$SITE_ROOT"
+
+        if curl --fail --proto '=https' --tlsv1.2 --location --silent --show-error --retry 2 --retry-delay 2 "$WORDPRESS_URL" \
+            | tar -xz -C "$SITE_ROOT" --strip-components=1; then
+            WORDPRESS_DOWNLOADED=1
+            break
+        fi
+    done
+
+    if [[ "$WORDPRESS_DOWNLOADED" -ne 1 ]] || [[ ! -f "$SITE_ROOT/wp-load.php" ]]; then
+        echo "无法下载或解压 WordPress 安装包，请检查服务器网络后重试" >&2
+        exit 29
+    fi
+
+    # 生成最小可用的 wp-config.php；数据库密码与安全密钥只写入服务器
+    SITE_ROOT="$SITE_ROOT" DB_NAME="$DB_NAME" DB_USER="$DB_USER" DB_PASSWORD="$DB_PASSWORD" php <<'PHP'
+<?php
+$root = (string) getenv('SITE_ROOT');
+$escape = static fn (string $value): string => addcslashes($value, "\\'");
+$chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_ []{}<>~`+=,.;:/?|';
+$random = static function (int $length) use ($chars): string {
+    $max = strlen($chars) - 1;
+    $value = '';
+
+    for ($i = 0; $i < $length; $i++) {
+        $value .= $chars[random_int(0, $max)];
+    }
+
+    return $value;
+};
+
+$config = "<?php\n";
+$config .= "define('DB_NAME', '".$escape((string) getenv('DB_NAME'))."');\n";
+$config .= "define('DB_USER', '".$escape((string) getenv('DB_USER'))."');\n";
+$config .= "define('DB_PASSWORD', '".$escape((string) getenv('DB_PASSWORD'))."');\n";
+$config .= "define('DB_HOST', 'localhost');\n";
+$config .= "define('DB_CHARSET', 'utf8mb4');\n";
+$config .= "define('DB_COLLATE', '');\n\n";
+
+foreach (['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT'] as $key) {
+    $config .= "define('$key', '".$escape($random(64))."');\n";
+}
+
+$config .= "\n\$table_prefix = 'wp_';\n\n";
+$config .= "define('WP_DEBUG', false);\n\n";
+$config .= "if (! defined('ABSPATH')) {\n    define('ABSPATH', __DIR__ . '/');\n}\n\n";
+$config .= "require_once ABSPATH . 'wp-settings.php';\n";
+
+if (file_put_contents($root.'/wp-config.php', $config) === false) {
+    fwrite(STDERR, "无法写入 wp-config.php\n");
+    exit(12);
+}
+PHP
+
+    # 通过 WordPress 自带安装流程创建数据表、默认内容与管理员
+    SITE_ROOT="$SITE_ROOT" \
+    SITE_DOMAIN="$DOMAIN" \
+    SITE_ADMIN_USER={{site_name}} \
+    SITE_ADMIN_PASSWORD=123123 \
+    php <<'PHP'
+<?php
+$root = (string) getenv('SITE_ROOT');
+$domain = (string) getenv('SITE_DOMAIN');
+$login = (string) getenv('SITE_ADMIN_USER');
+$password = (string) getenv('SITE_ADMIN_PASSWORD');
+
+define('WP_INSTALLING', true);
+$_SERVER['HTTP_HOST'] = $domain;
+$_SERVER['SERVER_NAME'] = $domain;
+$_SERVER['REQUEST_URI'] = '/';
+$_SERVER['SCRIPT_NAME'] = '/index.php';
+$_SERVER['HTTPS'] = '';
+
+require $root.'/wp-load.php';
+require_once ABSPATH.'wp-admin/includes/upgrade.php';
+
+$result = wp_install($domain, $login, $login.'@'.$domain, true, '', $password);
+
+if (! is_array($result) || empty($result['user_id'])) {
+    fwrite(STDERR, "WordPress 安装未完成\n");
+    exit(40);
+}
+PHP
+else
+    cp -a "$TEMPLATE_ROOT" "$SITE_ROOT"
+
+    # 用新库信息替换 wp-config.php 中的数据库常量；密码不输出到日志
+    WP_CONFIG_PATH="$SITE_ROOT/wp-config.php" \
+    NEW_DB_NAME="$DB_NAME" \
+    NEW_DB_USER="$DB_USER" \
+    NEW_DB_PASSWORD="$DB_PASSWORD" \
+    php <<'PHP'
 <?php
 $file = (string) getenv('WP_CONFIG_PATH');
 $values = [
@@ -128,20 +287,64 @@ if (file_put_contents($file, $config) === false) {
 }
 PHP
 
-# SQL 经 stdin 传给 mysql，避免数据库密码出现在进程参数中
-mysql <<SQL
-CREATE DATABASE \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER IF NOT EXISTS '$DB_USER'@'localhost' IDENTIFIED BY '$DB_PASSWORD';
-ALTER USER '$DB_USER'@'localhost' IDENTIFIED BY '$DB_PASSWORD';
-GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'localhost';
-FLUSH PRIVILEGES;
-SQL
-
-# 复制模板数据后把站点地址切到新域名，保证首页与后台不再指向模板站
-mysqldump --single-transaction "$TEMPLATE_DB" | mysql "$DB_NAME"
+    # 复制模板数据后把站点地址切到新域名，保证首页与后台不再指向模板站
+    mysqldump --single-transaction "$TEMPLATE_DB" | mysql "$DB_NAME"
+fi
 
 if mysql -N -B -e "SHOW TABLES LIKE '${TABLE_PREFIX}options';" "$DB_NAME" | grep -q .; then
     mysql "$DB_NAME" -e "UPDATE \`${TABLE_PREFIX}options\` SET option_value='http://$DOMAIN' WHERE option_name IN ('siteurl','home');"
+fi
+
+if [[ "$TEMPLATE_SOURCE" == "fresh" ]]; then
+    # 模板站需要可复用的 WooCommerce 能力，安装并启用官方插件
+    WOOCOMMERCE_ZIP="$(mktemp /tmp/shopagent-woocommerce.XXXXXX)"
+
+    if ! curl --fail --proto '=https' --tlsv1.2 --location --silent --show-error --retry 2 --retry-delay 2 \
+        "https://downloads.wordpress.org/plugin/woocommerce.latest-stable.zip" --output "$WOOCOMMERCE_ZIP"; then
+        rm -f "$WOOCOMMERCE_ZIP"
+        echo "无法下载 WooCommerce 插件，请检查服务器网络后重试" >&2
+        exit 30
+    fi
+
+    if ! php -r '
+$zip = $argv[1];
+$destination = $argv[2];
+if (! class_exists("ZipArchive")) {
+    fwrite(STDERR, "PHP 缺少 zip 扩展\n");
+    exit(1);
+}
+$archive = new ZipArchive();
+if ($archive->open($zip) !== true) {
+    fwrite(STDERR, "无法打开 WooCommerce 安装包\n");
+    exit(2);
+}
+if (! $archive->extractTo($destination)) {
+    fwrite(STDERR, "无法解压 WooCommerce 安装包\n");
+    exit(3);
+}
+$archive->close();
+' "$WOOCOMMERCE_ZIP" "$SITE_ROOT/wp-content/plugins"; then
+        rm -f "$WOOCOMMERCE_ZIP"
+        echo "无法解压 WooCommerce 插件，已停止创建" >&2
+        exit 30
+    fi
+
+    rm -f "$WOOCOMMERCE_ZIP"
+
+    SITE_ROOT="$SITE_ROOT" php <<'PHP'
+<?php
+$root = (string) getenv('SITE_ROOT');
+
+require $root.'/wp-load.php';
+require_once ABSPATH.'wp-admin/includes/plugin.php';
+
+$result = activate_plugin('woocommerce/woocommerce.php');
+
+if (is_wp_error($result)) {
+    fwrite(STDERR, '启用 WooCommerce 失败：'.$result->get_error_message()."\n");
+    exit(41);
+}
+PHP
 fi
 
 # 以站点标识作为后台管理员用户名，密码统一重置，保证新站后台可直接登录
@@ -213,4 +416,21 @@ fi
 nginx -t >/dev/null
 systemctl reload nginx
 
+if [[ "$TEMPLATE_SOURCE" == "fresh" ]]; then
+    # 登记本次从头创建的站点为模板站，后续建站直接复用
+    TEMPLATE_ROOT="$SITE_ROOT"
+    TEMPLATE_DOMAIN="$DOMAIN"
+    TEMPLATE_STATE_TMP="${TEMPLATE_STATE_FILE}.$$"
+
+    if printf 'path=%s\ndomain=%s\n' "$TEMPLATE_ROOT" "$TEMPLATE_DOMAIN" > "$TEMPLATE_STATE_TMP" \
+        && mv "$TEMPLATE_STATE_TMP" "$TEMPLATE_STATE_FILE"; then
+        :
+    else
+        rm -f "$TEMPLATE_STATE_TMP"
+        echo "警告：无法登记站点模板，后续建站将重新创建模板" >&2
+    fi
+fi
+
+printf 'SHOPAGENT_SITE_TEMPLATE_SOURCE=%s\n' "$TEMPLATE_SOURCE"
+printf 'SHOPAGENT_SITE_TEMPLATE=%s\n' "$TEMPLATE_DOMAIN"
 printf 'SHOPAGENT_SITE_CREATED=%s\n' "$DOMAIN"

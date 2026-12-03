@@ -174,7 +174,7 @@ npm run build
 - [ ] `default` 与 `environment-setup` 两类队列 worker 均已启动（`scripts/start-feishu.ps1` 或 supervisor）
 - [ ] 飞书事件模式与后台一致（Webhook 或 WebSocket），群内机器人可正常回复
 - [ ] 本机可访问 `http://woo-bt.test/`（DNS/hosts 已配置），`curl -I http://woo-bt.test/` 返回 200
-- [ ] 模板站点存在且完整：`/www/wwwroot/woo-bt.test/wp-config.php` 可读，模板数据库可被本机 `mysqldump`
+- [ ] 模板站点可选：存在时 `/www/wwwroot/woo-bt.test/wp-config.php` 应可读、模板数据库可被 `mysqldump`；不存在时首次建站会从头安装 WordPress/WooCommerce，测试机需能访问 `cn.wordpress.org` 与 `downloads.wordpress.org`
 - [ ] 准备一个待建站域名（如 `e2e-shop.test`）并解析到测试机；无 DNS 时在测试机与本机 hosts 中登记
 - [ ] 目标域名在当前环境内未被任何站点配置使用
 - [ ] 测试机 SSH 使用 `ENV_TEST_SSH_USER` 登录且 `sudo -n true` 成功（删除脚本依赖免密 sudo）
@@ -191,22 +191,26 @@ npm run build
 
 ### 6.3 一键建站（测试环境）
 1. [ ] 发送 `一键建站`，预期回复进度卡片且目标环境为测试环境
-2. [ ] 环境健康时依次回复域名（如 `e2e-shop.test`，需已解析到测试机）、站点标识（如 `e2e-shop`）与展示名：
-   - 三项齐全后立即回复「正在创建站点」，任务状态为 `provisioning`，不在 Webhook 线程执行创建
+2. [ ] 环境健康时依次回复域名（如 `e2e-shop.test`，需已解析到测试机）、站点标识（如 `e2e-shop`）、展示名与模板站：
+   - 展示名之后进入模板站选择，回复已有站点标识则使用该模板站，回复「默认」则按默认模板站处理
+   - 模板站确定后立即回复「正在创建站点」，任务状态为 `provisioning`，不在 Webhook 线程执行创建
    - `environment-setup` 队列消费后回发创建结果，预期最终状态 `succeeded`
-3. [ ] 服务器核验（SSH 登录测试机）：
+3. [ ] 默认模板站：发送 `设置模板站 e2e-shop`，预期回发已设为默认模板站；随后另建一个站点并在模板站步骤回复「默认」，服务器核验新站点从 `e2e-shop` 复制（`/www/wwwroot/.shopagent-site-template` 指向 `e2e-shop`）
+4. [ ] 显式模板站：建站时在模板站步骤回复 `e2e-shop`，预期新站点从该站点复制；回复不存在的站点标识时停留在选择步骤并提示未找到
+5. [ ] 服务器核验（SSH 登录测试机）：
    - `test -d /www/wwwroot/e2e-shop.test` 成功（站点目录已从模板复制）
    - `test -f /www/server/panel/vhost/nginx/e2e-shop.test.conf` 成功（Nginx 配置已生成）
    - `nginx -t` 通过，`systemctl is-active nginx` 为 `active`
    - 模板库已导入新库，`wp-config.php` 中 `DB_NAME`/`DB_USER` 指向新库
    - 站点后台管理员已按站点标识创建：浏览器打开 `http://e2e-shop.test/wp-admin`，使用用户名 `e2e-shop`、密码 `123123` 可登录，且该用户角色为管理员
    - `curl -I -H 'Host: e2e-shop.test' http://127.0.0.1/` 返回 200
-4. [ ] 检查生成配置：`storage/app/environment-setup/store-sites.php` 包含 `e2e-shop`，`url` 为 `http://e2e-shop.test/`，`php artisan tinker --execute="dump(config('services.store.sites'));"` 可见该站点
-5. [ ] 再次建站并回复**同一域名**，预期被拒绝并提示域名已被使用，不重复创建服务器站点
-6. [ ] 使用已存在的站点标识建站，预期被拒绝并提示名称重复
-7. [ ] 回复未解析到测试机的域名，预期被拒绝并提示修正 DNS
-8. [ ] 临时移走模板站点目录（或改错 `ENV_TEST_SITE_TEMPLATE_PATH`）后建站，预期任务失败、回发失败原因且不写入站点配置；恢复模板
-9. [ ] 临时停用测试环境服务（或使用未搭建成功的正式环境）后建站，预期失败并提示先完成环境搭建，不产生站点配置
+6. [ ] 检查生成配置：`storage/app/environment-setup/store-sites.php` 包含 `e2e-shop`，`url` 为 `http://e2e-shop.test/`，`php artisan tinker --execute="dump(config('services.store.sites'));"` 可见该站点
+7. [ ] 再次建站并回复**同一域名**，预期被拒绝并提示域名已被使用，不重复创建服务器站点
+8. [ ] 使用已存在的站点标识建站，预期被拒绝并提示名称重复
+9. [ ] 回复未解析到测试机的域名，预期被拒绝并提示修正 DNS
+10. [ ] 临时移走模板站点目录、清除 `/www/wwwroot/.shopagent-site-template` 并改错 `ENV_TEST_SITE_TEMPLATE_PATH` 后建站，预期从头安装 WordPress/WooCommerce 成功，回发结果包含「设为模板站」，标记文件记录该站点；随后用另一域名再次建站，预期直接复制该模板，不再重复下载安装
+11. [ ] 临时阻断测试机外网下载后，在无可用模板与模板标记的情况下建站，预期任务失败、回发从零安装失败原因且不写入站点配置；恢复网络与模板
+12. [ ] 临时停用测试环境服务（或使用未搭建成功的正式环境）后建站，预期失败并提示先完成环境搭建，不产生站点配置
 
 ### 6.4 环境站点列表
 1. [ ] 测试环境下发送 `环境站点列表`，预期列出 6.3 创建的站点及静态测试站点，包含名称、展示名、访问地址
@@ -239,4 +243,4 @@ npm run build
 - [ ] 记录验证人、时间、环境版本（commit）、快照名称
 - [ ] 确认测试产生的站点配置、测试商品与临时环境变量均已清理或恢复
 
-> 注意：一键建站会从模板站点复制文件、创建独立数据库并生成 Nginx 配置，成功后域名可直接访问；删除服务器站点后，如需继续使用该域名，必须重新建站或恢复快照。
+> 注意：一键建站会从模板站点复制文件、创建独立数据库并生成 Nginx 配置，成功后域名可直接访问；建站时可选模板站，未选择时使用 `设置模板站 <站点标识>` 登记的默认模板站（未登记则用配置模板，仍无则从头安装并登记为模板站）。删除模板站会同时清除模板标记、下次建站重新创建模板。删除服务器站点后，如需继续使用该域名，必须重新建站或恢复快照。

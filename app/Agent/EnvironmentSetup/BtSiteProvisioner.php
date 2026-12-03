@@ -9,13 +9,19 @@ use RuntimeException;
  *
  * 使用环境搭建阶段登记的 SSH 私钥与 known_hosts，脚本经 stdin 传入并以
  * sudo -n 提权执行：复制模板站点、创建数据库与数据库用户、写入 wp-config、
- * 导入模板数据并生成 Nginx 配置。脚本不会输出数据库密码。
+ * 导入模板数据并生成 Nginx 配置。建站时可选指定模板站，未指定则使用
+ * 默认模板站；无可用模板时脚本会从头安装 WordPress 与 WooCommerce，
+ * 并把该站点登记为后续建站使用的模板站。
+ * 脚本不会输出数据库密码。
  */
 class BtSiteProvisioner implements SiteProvisioner
 {
     public function __construct(private readonly ScriptExecutor $scripts) {}
 
-    public function provision(string $domain, string $siteName): void
+    /**
+     * @return array{template_created: bool, template_domain: string}
+     */
+    public function provision(string $domain, string $siteName, ?string $templateDomain = null): array
     {
         if (preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/', $domain) !== 1
             || str_contains($domain, '..')) {
@@ -35,8 +41,21 @@ class BtSiteProvisioner implements SiteProvisioner
             }
         }
 
-        $templateRoot = $this->templateRoot($config);
-        $templateDomain = $this->templateDomain($config);
+        $templateExplicit = $templateDomain !== null && trim($templateDomain) !== '';
+
+        if ($templateExplicit) {
+            $templateDomain = trim($templateDomain);
+
+            if (preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/', $templateDomain) !== 1
+                || str_contains($templateDomain, '..')) {
+                throw new RuntimeException('所选模板站域名格式不正确');
+            }
+
+            $templateRoot = '/www/wwwroot/'.$templateDomain;
+        } else {
+            $templateRoot = $this->templateRoot($config);
+            $templateDomain = $this->templateDomain($config);
+        }
 
         $template = file_get_contents(resource_path('environment-setup/bt-create-site.sh'));
 
@@ -45,8 +64,8 @@ class BtSiteProvisioner implements SiteProvisioner
         }
 
         $script = str_replace(
-            ['{{domain}}', '{{template_root}}', '{{template_domain}}', '{{site_name}}'],
-            [$domain, $templateRoot, $templateDomain, $siteName],
+            ['{{domain}}', '{{template_root}}', '{{template_domain}}', '{{template_explicit}}', '{{site_name}}'],
+            [$domain, $templateRoot, $templateDomain, $templateExplicit ? '1' : '0', $siteName],
             $template,
         );
 
@@ -63,6 +82,16 @@ class BtSiteProvisioner implements SiteProvisioner
 
             throw new RuntimeException('服务器站点创建失败：'.mb_substr($reason, 0, 500));
         }
+
+        $usedTemplateDomain = '';
+        if (preg_match('/^SHOPAGENT_SITE_TEMPLATE=([A-Za-z0-9.-]+)\s*$/m', $result['output'], $matches) === 1) {
+            $usedTemplateDomain = $matches[1];
+        }
+
+        return [
+            'template_created' => str_contains($result['output'], 'SHOPAGENT_SITE_TEMPLATE_SOURCE=fresh'),
+            'template_domain' => $usedTemplateDomain,
+        ];
     }
 
     /**

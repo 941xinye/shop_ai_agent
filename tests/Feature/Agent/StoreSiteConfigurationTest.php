@@ -8,6 +8,7 @@ use App\Agent\EnvironmentSetup\HyperVBtAdapter;
 use App\Agent\EnvironmentSetup\SiteBuildAgent;
 use App\Agent\EnvironmentSetup\SiteBuildCardBuilder;
 use App\Agent\EnvironmentSetup\SiteProvisioner;
+use App\Agent\EnvironmentSetup\SiteTemplateSetter;
 use App\Agent\EnvironmentSetup\TestStoreSiteSetup;
 use App\Jobs\ProvisionSiteBuildJob;
 use App\Jobs\VerifySiteBuildJob;
@@ -188,6 +189,13 @@ class StoreSiteConfigurationTest extends TestCase
 
         $this->assertTrue($agent->handleText($run->session_id, '新测试站', 'oc_chat', 'om_msg', 'ou_user'));
 
+        // 展示名之后先选择模板站，未选择时回复「默认」按默认模板站处理
+        $this->assertSame('collecting', $run->fresh()->status);
+        $this->assertSame('site_template', $run->fresh()->wizard_step);
+        $this->assertSame([], $this->provisioner->provisioned);
+
+        $this->assertTrue($agent->handleText($run->session_id, '默认', 'oc_chat', 'om_msg', 'ou_user'));
+
         // 站点创建必须进入队列，不能在飞书回调线程执行
         $this->assertSame('provisioning', $run->fresh()->status);
         $this->assertSame([], $this->provisioner->provisioned);
@@ -201,6 +209,7 @@ class StoreSiteConfigurationTest extends TestCase
         $this->assertNotNull($run->finished_at);
         $this->assertSame(['newshop.test'], $this->provisioner->provisioned);
         $this->assertSame(['woobtnew'], $this->provisioner->provisionedNames);
+        $this->assertSame([null], $this->provisioner->provisionedTemplates);
 
         $sites = require $this->generatedPath;
         $this->assertCount(1, $sites);
@@ -209,6 +218,105 @@ class StoreSiteConfigurationTest extends TestCase
         $this->assertSame('http://newshop.test/', $sites[0]['url']);
         $this->assertSame('192.168.161.250', $sites[0]['ipaddr']);
         Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), 'newshop.test'));
+    }
+
+    public function test_site_created_without_template_is_reported_as_template_site(): void
+    {
+        $this->app->instance(SiteProvisioner::class, new class implements SiteProvisioner
+        {
+            public function provision(string $domain, string $siteName, ?string $templateDomain = null): array
+            {
+                return ['template_created' => true, 'template_domain' => $domain];
+            }
+        });
+
+        $this->createSiteThroughDomain('newshop.test', 'newshop', '新站点');
+
+        $run = SiteBuildRun::query()->sole();
+        $this->assertSame('succeeded', $run->status);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '设为模板站'));
+    }
+
+    public function test_build_can_select_a_template_site(): void
+    {
+        app(GeneratedStoreSites::class)->put([
+            'name' => 'template',
+            'label' => '模板站',
+            'driver' => 'woocommerce',
+            'currency' => 'USD',
+            'url' => 'http://woo-bt-new.test/',
+        ]);
+
+        $this->createSiteThroughDomain('newshop.test', 'newshop', '新站点', 'template');
+
+        $this->assertSame(['woo-bt-new.test'], $this->provisioner->provisionedTemplates);
+        $this->assertSame('succeeded', SiteBuildRun::query()->sole()->status);
+    }
+
+    public function test_unknown_template_site_keeps_the_selection_step(): void
+    {
+        Queue::fake();
+        $this->resolveDomain('newshop.test');
+        $run = $this->collectingAtDomain();
+        $agent = app(SiteBuildAgent::class);
+
+        $agent->handleText($run->session_id, 'newshop.test', 'oc_chat', 'om_msg', 'ou_user');
+        $agent->handleText($run->session_id, 'newshop', 'oc_chat', 'om_msg', 'ou_user');
+        $agent->handleText($run->session_id, '新站点', 'oc_chat', 'om_msg', 'ou_user');
+        $agent->handleText($run->session_id, 'missing-template', 'oc_chat', 'om_msg', 'ou_user');
+
+        $this->assertSame('collecting', $run->fresh()->status);
+        $this->assertSame('site_template', $run->fresh()->wizard_step);
+        $this->assertSame([], $this->provisioner->provisioned);
+        Queue::assertNotPushed(ProvisionSiteBuildJob::class);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '未找到站点标识'));
+    }
+
+    public function test_set_template_site_command_updates_the_default_template(): void
+    {
+        app(GeneratedStoreSites::class)->put([
+            'name' => 'local',
+            'label' => '模板站',
+            'driver' => 'woocommerce',
+            'currency' => 'USD',
+            'url' => 'http://woo-bt-new.test/',
+        ]);
+
+        $setter = $this->bindTemplateSetter();
+
+        $this->assertTrue(app(SiteBuildAgent::class)->handleText('session', '设置模板站 local', 'oc_chat', 'om_msg', 'ou_user'));
+
+        $this->assertSame(['woo-bt-new.test'], $setter->domains);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '默认模板站'));
+    }
+
+    public function test_set_template_site_command_rejects_unknown_identifier(): void
+    {
+        $setter = $this->bindTemplateSetter();
+
+        $this->assertTrue(app(SiteBuildAgent::class)->handleText('session', '设置模板站 missing', 'oc_chat', 'om_msg', 'ou_user'));
+
+        $this->assertSame([], $setter->domains);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '未找到站点标识'));
+    }
+
+    public function test_set_template_site_command_is_not_swallowed_by_active_wizard(): void
+    {
+        Queue::fake();
+        $run = $this->siteRun('collecting', ['wizard_step' => 'site_domain', 'environment' => 'test']);
+        app(GeneratedStoreSites::class)->put([
+            'name' => 'local',
+            'label' => '模板站',
+            'driver' => 'woocommerce',
+            'currency' => 'USD',
+            'url' => 'http://woo-bt-new.test/',
+        ]);
+        $setter = $this->bindTemplateSetter();
+
+        $this->postJson('/webhook/feishu', $this->messagePayload('设置模板站 local', 'evt-set-template'))->assertOk();
+
+        $this->assertSame('site_domain', $run->fresh()->wizard_step);
+        $this->assertSame(['woo-bt-new.test'], $setter->domains);
     }
 
     public function test_site_domain_must_resolve_to_the_test_environment_host(): void
@@ -344,7 +452,7 @@ class StoreSiteConfigurationTest extends TestCase
         Queue::fake();
         $this->app->instance(SiteProvisioner::class, new class implements SiteProvisioner
         {
-            public function provision(string $domain, string $siteName): void
+            public function provision(string $domain, string $siteName, ?string $templateDomain = null): array
             {
                 throw new RuntimeException('站点模板不存在');
             }
@@ -356,6 +464,7 @@ class StoreSiteConfigurationTest extends TestCase
         ])->save();
 
         app(SiteBuildAgent::class)->handleText($run->session_id, '新测试站', 'oc_chat', 'om_msg', 'ou_user');
+        app(SiteBuildAgent::class)->handleText($run->session_id, '默认', 'oc_chat', 'om_msg', 'ou_user');
 
         $this->assertSame('provisioning', $run->fresh()->status);
         Queue::assertPushed(ProvisionSiteBuildJob::class, 1);
@@ -376,13 +485,22 @@ class StoreSiteConfigurationTest extends TestCase
 
     public function test_site_name_that_already_exists_is_rejected(): void
     {
+        // 生成站点写入独立临时文件，避免依赖本地运行期数据
+        app(GeneratedStoreSites::class)->put([
+            'name' => 'local',
+            'label' => '已有站点',
+            'driver' => 'woocommerce',
+            'currency' => 'USD',
+            'url' => 'http://woo-bt-new.test/',
+        ]);
+
         $run = $this->siteRun('collecting', ['wizard_step' => 'site_name', 'environment' => 'test']);
         $run->forceFill(['result' => ['public_url' => 'http://woo-bt-new.test/', 'host' => '192.168.161.250']])->save();
 
         app(SiteBuildAgent::class)->handleText($run->session_id, 'local', 'oc_chat', 'om_msg', 'ou_user');
 
         $this->assertSame('site_name', $run->fresh()->wizard_step);
-        $this->assertFileDoesNotExist($this->generatedPath);
+        $this->assertSame(['local'], array_column(require $this->generatedPath, 'name'));
     }
 
     public function test_provision_job_failure_closes_a_run_that_is_still_provisioning(): void
@@ -476,7 +594,7 @@ class StoreSiteConfigurationTest extends TestCase
         $this->assertSame('verifying', SiteBuildRun::query()->sole()->status);
     }
 
-    private function createSiteThroughDomain(string $domain, string $name, string $label): void
+    private function createSiteThroughDomain(string $domain, string $name, string $label, string $template = '默认'): void
     {
         Queue::fake();
         $this->resolveDomain($domain);
@@ -486,6 +604,7 @@ class StoreSiteConfigurationTest extends TestCase
         $agent->handleText($run->session_id, $domain, 'oc_chat', 'om_msg', 'ou_user');
         $agent->handleText($run->session_id, $name, 'oc_chat', 'om_msg', 'ou_user');
         $agent->handleText($run->session_id, $label, 'oc_chat', 'om_msg', 'ou_user');
+        $agent->handleText($run->session_id, $template, 'oc_chat', 'om_msg', 'ou_user');
 
         $this->runPushedProvisionJob();
     }
@@ -543,14 +662,43 @@ class StoreSiteConfigurationTest extends TestCase
             /** @var array<int, string> */
             public array $provisionedNames = [];
 
-            public function provision(string $domain, string $siteName): void
+            /** @var array<int, string|null> */
+            public array $provisionedTemplates = [];
+
+            public function provision(string $domain, string $siteName, ?string $templateDomain = null): array
             {
                 $this->provisioned[] = $domain;
                 $this->provisionedNames[] = $siteName;
+                $this->provisionedTemplates[] = $templateDomain;
+
+                return ['template_created' => false, 'template_domain' => ''];
             }
         };
 
         $this->app->instance(SiteProvisioner::class, $this->provisioner);
+    }
+
+    /**
+     * 绑定记录模板站设置请求的测试替身。
+     *
+     * @return object{domains: array<int, string>}
+     */
+    private function bindTemplateSetter(): object
+    {
+        $setter = new class implements SiteTemplateSetter
+        {
+            /** @var array<int, string> */
+            public array $domains = [];
+
+            public function setDefault(string $domain): void
+            {
+                $this->domains[] = $domain;
+            }
+        };
+
+        $this->app->instance(SiteTemplateSetter::class, $setter);
+
+        return $setter;
     }
 
     /**

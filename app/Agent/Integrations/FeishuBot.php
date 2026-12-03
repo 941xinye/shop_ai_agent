@@ -146,8 +146,8 @@ TEXT;
             return;
         }
 
-        // 建站入口、环境切换与环境站点管理优先于其他向导，避免进行中的向导把这些确定性指令当成普通输入。
-        if (in_array($text, ['一键建站', '切换测试环境', '切换正式环境'], true)) {
+        // 建站入口、环境切换、模板站设置与环境站点管理优先于其他向导，避免进行中的向导把这些确定性指令当成普通输入。
+        if (in_array($text, ['一键建站', '切换测试环境', '切换正式环境'], true) || str_starts_with($text, '设置模板站')) {
             if ($this->siteBuild->handleText($sessionId, $text, $chatId, $messageId, $userId)) {
                 return;
             }

@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Agent\ContextCompressor;
 use App\Agent\EnvironmentSetup\BtSiteProvisioner;
 use App\Agent\EnvironmentSetup\BtSiteServerRemover;
+use App\Agent\EnvironmentSetup\BtSiteTemplateSetter;
 use App\Agent\EnvironmentSetup\DnsDomainResolver;
 use App\Agent\EnvironmentSetup\DomainResolver;
 use App\Agent\EnvironmentSetup\EnvironmentAdapterRegistry;
@@ -15,6 +16,7 @@ use App\Agent\EnvironmentSetup\PlannedEnvironmentExecutor;
 use App\Agent\EnvironmentSetup\ProcessRunner;
 use App\Agent\EnvironmentSetup\SiteProvisioner;
 use App\Agent\EnvironmentSetup\SiteServerRemover;
+use App\Agent\EnvironmentSetup\SiteTemplateSetter;
 use App\Agent\EnvironmentSetup\SymfonyProcessRunner;
 use App\Agent\EnvironmentSetup\TemplateEnvironmentAdapter;
 use App\Agent\Integrations\CurrentStoreManager;
@@ -66,6 +68,7 @@ class AppServiceProvider extends ServiceProvider
         $this->app->bind(SiteServerRemover::class, BtSiteServerRemover::class);
         $this->app->bind(DomainResolver::class, DnsDomainResolver::class);
         $this->app->bind(SiteProvisioner::class, BtSiteProvisioner::class);
+        $this->app->bind(SiteTemplateSetter::class, BtSiteTemplateSetter::class);
 
         $this->app->singleton(EnvironmentSitesAgent::class);
         $this->app->singleton(EnvironmentAdapterRegistry::class, function ($app): EnvironmentAdapterRegistry {
