@@ -154,7 +154,7 @@ class EnvironmentSetupAgent
     {
         $run->forceFill(['message_id' => $messageId])->save();
 
-        if (preg_match('/-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|passwd|secret|private[ _-]?key|密码|私钥)\s*[:=：]\s*\S/iu', $text) === 1) {
+        if (self::containsCredentialMaterial($text)) {
             $this->client->replyText($messageId, '请不要在聊天中发送密码或私钥；当前输入未保存。需要凭证时会提供一次性安全表单。');
 
             return;
@@ -213,6 +213,17 @@ class EnvironmentSetupAgent
 
         // 签名保护完整性；传输层必须同时强制 HTTPS，不能沿用 HTTP APP_URL。
         return preg_replace('/^http:\/\//i', 'https://', $url) ?? $url;
+    }
+
+    /**
+     * 只拦截明确的凭证形态；域名、主机名里出现的 secret/password 等词不算凭证。
+     */
+    public static function containsCredentialMaterial(string $text): bool
+    {
+        return preg_match(
+            '/-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|passwd|secret|private[ _-]?key|密码|私钥)\s*[:=：]\s*\S/iu',
+            $text,
+        ) === 1;
     }
 
     private function validDomain(string $value): bool
