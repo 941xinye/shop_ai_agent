@@ -196,7 +196,7 @@ class TestStoreSiteSetup
 
         try {
             // 先创建服务器站点，成功后才写入配置，避免出现无法访问的站点记录
-            $this->provisioner->provision($domain);
+            $this->provisioner->provision($domain, $name);
         } catch (Throwable $e) {
             $this->failProvisioning($run, $e->getMessage() !== '' ? $e->getMessage() : '服务器站点创建失败');
 

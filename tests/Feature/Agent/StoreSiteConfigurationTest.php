@@ -200,6 +200,7 @@ class StoreSiteConfigurationTest extends TestCase
         $this->assertSame('succeeded', $run->status);
         $this->assertNotNull($run->finished_at);
         $this->assertSame(['newshop.test'], $this->provisioner->provisioned);
+        $this->assertSame(['woobtnew'], $this->provisioner->provisionedNames);
 
         $sites = require $this->generatedPath;
         $this->assertCount(1, $sites);
@@ -343,7 +344,7 @@ class StoreSiteConfigurationTest extends TestCase
         Queue::fake();
         $this->app->instance(SiteProvisioner::class, new class implements SiteProvisioner
         {
-            public function provision(string $domain): void
+            public function provision(string $domain, string $siteName): void
             {
                 throw new RuntimeException('站点模板不存在');
             }
@@ -539,9 +540,13 @@ class StoreSiteConfigurationTest extends TestCase
             /** @var array<int, string> */
             public array $provisioned = [];
 
-            public function provision(string $domain): void
+            /** @var array<int, string> */
+            public array $provisionedNames = [];
+
+            public function provision(string $domain, string $siteName): void
             {
                 $this->provisioned[] = $domain;
+                $this->provisionedNames[] = $siteName;
             }
         };
 

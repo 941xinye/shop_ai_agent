@@ -144,6 +144,37 @@ if mysql -N -B -e "SHOW TABLES LIKE '${TABLE_PREFIX}options';" "$DB_NAME" | grep
     mysql "$DB_NAME" -e "UPDATE \`${TABLE_PREFIX}options\` SET option_value='http://$DOMAIN' WHERE option_name IN ('siteurl','home');"
 fi
 
+# 以站点标识作为后台管理员用户名，密码统一重置，保证新站后台可直接登录
+SITE_ROOT="$SITE_ROOT" \
+SITE_DOMAIN="$DOMAIN" \
+SITE_ADMIN_USER={{site_name}} \
+SITE_ADMIN_PASSWORD=123123 \
+php <<'PHP'
+<?php
+$root = (string) getenv('SITE_ROOT');
+$domain = (string) getenv('SITE_DOMAIN');
+$login = (string) getenv('SITE_ADMIN_USER');
+$password = (string) getenv('SITE_ADMIN_PASSWORD');
+
+require $root.'/wp-load.php';
+
+$user = get_user_by('login', $login);
+
+if ($user !== false) {
+    wp_set_password($password, (int) $user->get('ID'));
+    (new WP_User((int) $user->get('ID')))->set_role('administrator');
+} else {
+    $userId = wp_create_user($login, $password, $login.'@'.$domain);
+
+    if (is_wp_error($userId)) {
+        fwrite(STDERR, '设置后台管理员失败：'.$userId->get_error_message()."\n");
+        exit(31);
+    }
+
+    (new WP_User((int) $userId))->set_role('administrator');
+}
+PHP
+
 # 优先复制模板站点的宝塔 Nginx 配置；缺失时按最小可用配置生成
 TEMPLATE_VHOST="/www/server/panel/vhost/nginx/$TEMPLATE_DOMAIN.conf"
 

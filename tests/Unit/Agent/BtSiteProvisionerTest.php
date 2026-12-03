@@ -73,10 +73,26 @@ class BtSiteProvisionerTest extends TestCase
 
         foreach (['.', '..', '.example.com', 'example.com.', '-example.com'] as $domain) {
             try {
-                $provisioner->provision($domain);
+                $provisioner->provision($domain, 'newshop');
                 $this->fail('域名应被拒绝：'.$domain);
             } catch (RuntimeException $e) {
                 $this->assertSame('站点域名格式不正确', $e->getMessage());
+            }
+        }
+
+        $this->assertSame([], $this->runner->inputs);
+    }
+
+    public function test_rejects_site_names_that_could_be_injected_into_the_script(): void
+    {
+        $provisioner = $this->provisioner();
+
+        foreach (['Admin', '1shop', 'shop admin', 'shop;rm -rf /', ''] as $siteName) {
+            try {
+                $provisioner->provision('woo-bt-new.test', $siteName);
+                $this->fail('站点标识应被拒绝：'.$siteName);
+            } catch (RuntimeException $e) {
+                $this->assertSame('站点标识格式不正确', $e->getMessage());
             }
         }
 
@@ -90,7 +106,7 @@ class BtSiteProvisionerTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('测试环境缺少 SSH 连接配置');
 
-        $this->provisioner()->provision('woo-bt-new.test');
+        $this->provisioner()->provision('woo-bt-new.test', 'newshop');
     }
 
     public function test_rejects_an_unsafe_template_path_before_running_the_script(): void
@@ -100,21 +116,23 @@ class BtSiteProvisionerTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('站点模板路径不合法');
 
-        $this->provisioner()->provision('woo-bt-new.test');
+        $this->provisioner()->provision('woo-bt-new.test', 'newshop');
     }
 
     public function test_renders_domain_and_template_into_the_create_script(): void
     {
-        $this->provisioner()->provision('woo-bt-new.test');
+        $this->provisioner()->provision('woo-bt-new.test', 'newshop');
 
         $this->assertCount(1, $this->runner->inputs);
         $script = $this->runner->inputs[0];
         $this->assertStringContainsString('DOMAIN=woo-bt-new.test', $script);
         $this->assertStringContainsString('TEMPLATE_ROOT=/www/wwwroot/woo-bt.test', $script);
         $this->assertStringContainsString('TEMPLATE_DOMAIN=woo-bt.test', $script);
+        $this->assertStringContainsString('SITE_ADMIN_USER=newshop', $script);
         $this->assertStringNotContainsString('{{domain}}', $script);
         $this->assertStringNotContainsString('{{template_root}}', $script);
         $this->assertStringNotContainsString('{{template_domain}}', $script);
+        $this->assertStringNotContainsString('{{site_name}}', $script);
     }
 
     public function test_fails_when_the_remote_script_returns_failure(): void
@@ -123,7 +141,7 @@ class BtSiteProvisionerTest extends TestCase
         $this->expectExceptionMessage('服务器站点创建失败');
 
         $this->provisioner(['successful' => false, 'output' => '', 'error' => '模板站点不存在'])
-            ->provision('woo-bt-new.test');
+            ->provision('woo-bt-new.test', 'newshop');
     }
 
     public function test_fails_when_the_remote_script_does_not_report_success(): void
@@ -132,6 +150,6 @@ class BtSiteProvisionerTest extends TestCase
         $this->expectExceptionMessage('服务器站点创建失败');
 
         $this->provisioner(['successful' => true, 'output' => 'done', 'error' => ''])
-            ->provision('woo-bt-new.test');
+            ->provision('woo-bt-new.test', 'newshop');
     }
 }

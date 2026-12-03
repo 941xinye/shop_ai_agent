@@ -12,8 +12,9 @@ interface SiteProvisioner
 {
     /**
      * 创建指定域名的站点目录、数据库与 Nginx 配置并重载 Nginx。
+     * 同时把站点后台管理员设置为站点标识，密码统一重置。
      *
      * @throws \RuntimeException 站点创建失败时抛出
      */
-    public function provision(string $domain): void;
+    public function provision(string $domain, string $siteName): void;
 }

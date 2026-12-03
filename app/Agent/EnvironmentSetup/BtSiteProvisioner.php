@@ -15,11 +15,16 @@ class BtSiteProvisioner implements SiteProvisioner
 {
     public function __construct(private readonly ScriptExecutor $scripts) {}
 
-    public function provision(string $domain): void
+    public function provision(string $domain, string $siteName): void
     {
         if (preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/', $domain) !== 1
             || str_contains($domain, '..')) {
             throw new RuntimeException('站点域名格式不正确');
+        }
+
+        // 站点标识会写入远程脚本作为后台管理员用户名，与建站向导使用同一规则
+        if (preg_match('/^[a-z][a-z0-9_-]{0,31}$/', $siteName) !== 1) {
+            throw new RuntimeException('站点标识格式不正确');
         }
 
         $config = config('environment_setup.test', []);
@@ -40,8 +45,8 @@ class BtSiteProvisioner implements SiteProvisioner
         }
 
         $script = str_replace(
-            ['{{domain}}', '{{template_root}}', '{{template_domain}}'],
-            [$domain, $templateRoot, $templateDomain],
+            ['{{domain}}', '{{template_root}}', '{{template_domain}}', '{{site_name}}'],
+            [$domain, $templateRoot, $templateDomain, $siteName],
             $template,
         );
 

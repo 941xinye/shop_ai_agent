@@ -199,6 +199,7 @@ npm run build
    - `test -f /www/server/panel/vhost/nginx/e2e-shop.test.conf` 成功（Nginx 配置已生成）
    - `nginx -t` 通过，`systemctl is-active nginx` 为 `active`
    - 模板库已导入新库，`wp-config.php` 中 `DB_NAME`/`DB_USER` 指向新库
+   - 站点后台管理员已按站点标识创建：浏览器打开 `http://e2e-shop.test/wp-admin`，使用用户名 `e2e-shop`、密码 `123123` 可登录，且该用户角色为管理员
    - `curl -I -H 'Host: e2e-shop.test' http://127.0.0.1/` 返回 200
 4. [ ] 检查生成配置：`storage/app/environment-setup/store-sites.php` 包含 `e2e-shop`，`url` 为 `http://e2e-shop.test/`，`php artisan tinker --execute="dump(config('services.store.sites'));"` 可见该站点
 5. [ ] 再次建站并回复**同一域名**，预期被拒绝并提示域名已被使用，不重复创建服务器站点
