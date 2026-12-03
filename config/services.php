@@ -94,20 +94,6 @@ return [
                 'driver' => 'mock',
                 'currency' => 'USD',
             ],
-
-            [
-                'name' => 'local',
-                'label' => '本地站',
-                'driver' => 'woocommerce',
-                'currency' => 'USD',
-                'url' => 'http://woo-bt.test/',
-                'consumer_key' => '',
-                'consumer_secret' => '',
-                'timeout' => 15,
-                'webhook_secret' => '',
-                'ipaddr' => '192.168.161.242',
-                'bt_domain' => 'https://woo-bt.test:33375/d32f3f03',
-            ],
             // Shopify 示例 —— 美国站
             // 鉴权二选一：
             //   a) 2026 起的 Client Credentials 模式（推荐，token 自动刷新）：
