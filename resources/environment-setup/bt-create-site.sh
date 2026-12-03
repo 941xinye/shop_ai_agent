@@ -118,28 +118,129 @@ DB_USER="wp_${HASH:0:16}"
 DB_PASSWORD="$(openssl rand -hex 16)"
 NEW_VHOST="/www/server/panel/vhost/nginx/$DOMAIN.conf"
 
-if mysql -N -B -e "SHOW DATABASES LIKE '$DB_NAME';" 2>/dev/null | grep -q .; then
-    echo "数据库已存在：$DB_NAME" >&2
-    exit 28
+# 宝塔安装的 MySQL root 默认带密码：优先复用面板保存的 root 密码连接，
+# 面板不可用时回退到无密码连接（auth_socket 等场景）。
+MYSQL_CNF=""
+
+bt_mysql_root_password() {
+    local panel="/www/server/panel" python password
+
+    [[ -d "$panel" ]] || return 1
+
+    for python in "$panel/pyenv/bin/python" "$panel/pyenv/bin/python3" python3; do
+        command -v "$python" >/dev/null 2>&1 || continue
+
+        password="$(
+            cd "$panel" 2>/dev/null && "$python" - <<'PY' 2>/dev/null
+import sys
+sys.path.insert(0, 'class')
+try:
+    import public
+    value = public.M('config').where('id=?', (1,)).getField('mysql_root')
+    print('SHOPAGENT_MYSQL_ROOT=' + ('' if value is None else str(value)))
+except Exception:
+    pass
+PY
+        )"
+        password="$(printf '%s\n' "$password" | sed -n 's/^SHOPAGENT_MYSQL_ROOT=//p' | head -n1)"
+
+        if [[ -n "$password" ]]; then
+            printf '%s' "$password"
+
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+MYSQL_ROOT_PASSWORD=""
+
+if ! mysql -N -B -e 'SELECT 1' >/dev/null 2>&1; then
+    MYSQL_ROOT_PASSWORD="$(bt_mysql_root_password || true)"
+
+    if [[ -z "$MYSQL_ROOT_PASSWORD" ]]; then
+        for FILE in /www/server/panel/data/default.pl /www/server/panel/data/mysql_root.pl; do
+            if [[ -r "$FILE" ]]; then
+                MYSQL_ROOT_PASSWORD="$(head -n1 "$FILE" | tr -d '\r\n')"
+                [[ -n "$MYSQL_ROOT_PASSWORD" ]] && break
+            fi
+        done
+    fi
+
+    if [[ -z "$MYSQL_ROOT_PASSWORD" ]]; then
+        echo "无法连接 MySQL：未找到宝塔保存的 root 密码，请确认面板可正常管理数据库" >&2
+        exit 32
+    fi
+
+    # 密码只写入仅 root 可读的临时配置，避免出现在进程参数与输出中
+    MYSQL_CNF="$(mktemp)"
+    chmod 600 "$MYSQL_CNF"
+    printf '[client]\nuser="root"\npassword="%s"\n' "${MYSQL_ROOT_PASSWORD//\"/\\\"}" > "$MYSQL_CNF"
+
+    if ! mysql --defaults-extra-file="$MYSQL_CNF" -N -B -e 'SELECT 1' >/dev/null 2>&1; then
+        rm -f "$MYSQL_CNF"
+        echo "MySQL root 认证失败：宝塔保存的密码无法连接 MySQL，请在面板核对 root 密码" >&2
+        exit 32
+    fi
 fi
+
+mysql_run() {
+    if [[ -n "$MYSQL_CNF" ]]; then
+        mysql --defaults-extra-file="$MYSQL_CNF" "$@"
+    else
+        mysql "$@"
+    fi
+}
+
+mysqldump_run() {
+    if [[ -n "$MYSQL_CNF" ]]; then
+        mysqldump --defaults-extra-file="$MYSQL_CNF" "$@"
+    else
+        mysqldump "$@"
+    fi
+}
+
+# 仅回滚本次建站真正开始后产生的变更，避免误删已存在的数据库
+ROLLBACK=0
 
 # 任一步骤失败都回滚本次创建的目录、数据库与用户，避免留下半成品
 cleanup() {
     local status=$?
-    if [[ $status -ne 0 ]]; then
-        mysql -e "DROP DATABASE IF EXISTS \`$DB_NAME\`;" >/dev/null 2>&1 || true
-        mysql -e "DROP USER IF EXISTS '$DB_USER'@'localhost';" >/dev/null 2>&1 || true
+
+    if [[ $status -ne 0 && "$ROLLBACK" -eq 1 ]]; then
+        mysql_run -e "DROP DATABASE IF EXISTS \`$DB_NAME\`;" >/dev/null 2>&1 || true
+        mysql_run -e "DROP USER IF EXISTS '$DB_USER'@'localhost';" >/dev/null 2>&1 || true
         rm -rf "$SITE_ROOT"
         if [[ -n "$NEW_VHOST" ]]; then
             rm -f "$NEW_VHOST"
         fi
+        # 本次已登记的模板站随站点一起删除，避免标记指向不存在的目录
+        if [[ -f "$TEMPLATE_STATE_FILE" ]]; then
+            MARKER_DOMAIN="$(sed -nE 's/^domain=(.*)$/\1/p' "$TEMPLATE_STATE_FILE" | head -n1)"
+            if [[ "$MARKER_DOMAIN" == "$DOMAIN" ]]; then
+                rm -f "$TEMPLATE_STATE_FILE"
+            fi
+        fi
         echo "站点创建失败，已回滚服务器变更" >&2
+    fi
+
+    # 回滚仍需使用凭据文件，必须最后清理
+    if [[ -n "$MYSQL_CNF" ]]; then
+        rm -f "$MYSQL_CNF"
     fi
 }
 trap cleanup EXIT
 
+if mysql_run -N -B -e "SHOW DATABASES LIKE '$DB_NAME';" 2>/dev/null | grep -q .; then
+    echo "数据库已存在：$DB_NAME" >&2
+    exit 28
+fi
+
+ROLLBACK=1
+
 # SQL 经 stdin 传给 mysql，避免数据库密码出现在进程参数中
-mysql <<SQL
+mysql_run <<SQL
 CREATE DATABASE \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '$DB_USER'@'localhost' IDENTIFIED BY '$DB_PASSWORD';
 ALTER USER '$DB_USER'@'localhost' IDENTIFIED BY '$DB_PASSWORD';
@@ -288,11 +389,11 @@ if (file_put_contents($file, $config) === false) {
 PHP
 
     # 复制模板数据后把站点地址切到新域名，保证首页与后台不再指向模板站
-    mysqldump --single-transaction "$TEMPLATE_DB" | mysql "$DB_NAME"
+    mysqldump_run --single-transaction "$TEMPLATE_DB" | mysql_run "$DB_NAME"
 fi
 
-if mysql -N -B -e "SHOW TABLES LIKE '${TABLE_PREFIX}options';" "$DB_NAME" | grep -q .; then
-    mysql "$DB_NAME" -e "UPDATE \`${TABLE_PREFIX}options\` SET option_value='http://$DOMAIN' WHERE option_name IN ('siteurl','home');"
+if mysql_run -N -B -e "SHOW TABLES LIKE '${TABLE_PREFIX}options';" "$DB_NAME" | grep -q .; then
+    mysql_run "$DB_NAME" -e "UPDATE \`${TABLE_PREFIX}options\` SET option_value='http://$DOMAIN' WHERE option_name IN ('siteurl','home');"
 fi
 
 if [[ "$TEMPLATE_SOURCE" == "fresh" ]]; then
