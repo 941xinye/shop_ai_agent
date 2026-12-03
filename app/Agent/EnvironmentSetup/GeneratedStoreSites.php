@@ -7,7 +7,7 @@ use RuntimeException;
 use Throwable;
 
 /**
- * 维护“测试环境搭建”自动生成的站点配置。
+ * 维护“一键建站”在测试环境中自动生成的站点配置。
  *
  * 生成文件由 config/services.php 合并进 services.store.sites；
  * 正式环境站点不在此文件，需人工写入 config/services.php 的静态列表。
@@ -101,6 +101,25 @@ class GeneratedStoreSites
     }
 
     /**
+     * 按站点名称移除生成配置，并同步当前进程的运行时配置。
+     */
+    public function forget(string $name): void
+    {
+        $sites = array_values(array_filter(
+            $this->all(),
+            static fn (array $site): bool => (string) ($site['name'] ?? '') !== $name,
+        ));
+
+        $this->write($sites);
+
+        $remaining = array_values(array_filter(
+            (array) config('services.store.sites', []),
+            static fn ($site): bool => ! is_array($site) || (string) ($site['name'] ?? '') !== $name,
+        ));
+        config(['services.store.sites' => $remaining]);
+    }
+
+    /**
      * @param  array<int, array<string, mixed>>  $sites
      */
     private function write(array $sites): void
@@ -112,7 +131,7 @@ class GeneratedStoreSites
             throw new RuntimeException('无法创建站点配置文件目录');
         }
 
-        $content = "<?php\n\n// 由“测试环境搭建”自动生成并维护，请勿手工编辑；正式环境站点请手动写入 config/services.php。\nreturn "
+        $content = "<?php\n\n// 由“一键建站”在测试环境中自动生成并维护，请勿手工编辑；正式环境站点请手动写入 config/services.php。\nreturn "
             .var_export(array_values($sites), true).";\n";
         $temporary = $path.'.'.bin2hex(random_bytes(4)).'.tmp';
 

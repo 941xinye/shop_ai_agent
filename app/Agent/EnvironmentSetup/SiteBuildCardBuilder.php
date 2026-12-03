@@ -12,28 +12,14 @@ class SiteBuildCardBuilder
     /**
      * @return array<string, mixed>
      */
-    public function environmentCard(SiteBuildRun $run): array
-    {
-        return $this->card('一键建站', [
-            $this->text('请选择要建站的运行环境。只有已就绪的环境才会继续；未搭建环境时请先输入「测试环境搭建」或「正式环境搭建」。'),
-            [
-                'tag' => 'action',
-                'actions' => [
-                    $this->button('测试环境', 'site_build_select', $run, 'primary', ['environment' => 'test']),
-                    $this->button('正式环境', 'site_build_select', $run, 'default', ['environment' => 'production']),
-                    $this->button('取消', 'site_build_cancel', $run, 'default'),
-                ],
-            ],
-        ]);
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
     public function statusCard(SiteBuildRun $run): array
     {
         $result = $run->result ?? [];
-        $lines = [(string) ($result['message'] ?? $run->last_error ?? '建站状态已更新')];
+        $environment = $run->environment === 'production' ? '正式环境' : '测试环境';
+        $lines = [
+            '目标环境：'.$environment,
+            (string) ($result['message'] ?? $run->last_error ?? '正在按当前默认环境执行建站流程'),
+        ];
 
         $config = $result['config'] ?? null;
 

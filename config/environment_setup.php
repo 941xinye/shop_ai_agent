@@ -10,7 +10,7 @@ return [
         'domain' => env('ENV_TEST_DOMAIN', 'woo-bt.test'),
         'public_url' => env('ENV_TEST_PUBLIC_URL', 'http://woo-bt.test/'),
         'panel_url' => env('ENV_TEST_PANEL_URL', 'https://woo-bt.test:33375/d32f3f03'),
-        // 测试环境搭建成功后自动写入的站点配置（合并进 services.store.sites）
+        // 一键建站成功后在测试环境写入的站点配置（合并进 services.store.sites）
         'store_sites_path' => env('ENV_TEST_STORE_SITES_PATH', ''),
         'site' => [
             'driver' => env('ENV_TEST_SITE_DRIVER', 'woocommerce'),

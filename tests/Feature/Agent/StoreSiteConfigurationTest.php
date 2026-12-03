@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Agent;
 
+use App\Agent\EnvironmentSetup\GeneratedStoreSites;
 use App\Agent\EnvironmentSetup\HyperVBtAdapter;
 use App\Agent\EnvironmentSetup\SiteBuildAgent;
 use App\Agent\EnvironmentSetup\SiteBuildCardBuilder;
@@ -14,6 +15,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use RuntimeException;
 use Tests\TestCase;
 
 class StoreSiteConfigurationTest extends TestCase
@@ -57,46 +59,79 @@ class StoreSiteConfigurationTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_one_click_site_phrase_asks_for_environment_instead_of_building_immediately(): void
+    public function test_one_click_site_phrase_requires_a_default_environment(): void
     {
         Queue::fake();
 
         $this->postJson('/webhook/feishu', $this->messagePayload('一键建站'))->assertOk();
 
-        $run = SiteBuildRun::query()->sole();
-        $this->assertSame('collecting', $run->status);
-        $this->assertSame('environment', $run->wizard_step);
-        $this->assertSame('pending', $run->environment);
+        $this->assertSame(0, SiteBuildRun::query()->count());
         $this->assertSame(0, EnvironmentSetupRun::query()->count());
         Queue::assertNotPushed(VerifySiteBuildJob::class);
         $this->assertFileDoesNotExist($this->generatedPath);
-
-        Http::assertSent(function (Request $request): bool {
-            if (($request['msg_type'] ?? null) !== 'interactive') {
-                return false;
-            }
-
-            $card = json_decode((string) $request['content'], true);
-
-            return ($card['header']['title']['content'] ?? '') === '一键建站';
-        });
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '切换测试环境')
+            && str_contains((string) ($request['content'] ?? ''), '切换正式环境'));
     }
 
-    public function test_selecting_environment_dispatches_the_readiness_check(): void
+    public function test_switched_environment_is_reused_until_the_next_switch(): void
     {
         Queue::fake();
-        $run = $this->siteRun('collecting', ['wizard_step' => 'environment', 'environment' => 'pending']);
 
-        $response = app(SiteBuildAgent::class)->handleAction([
-            'action' => 'site_build_select',
-            'run_id' => $run->uuid,
-            'environment' => 'test',
-        ], 'ou_user');
+        $this->postJson('/webhook/feishu', $this->messagePayload('切换正式环境', 'evt-switch-production'))->assertOk();
+        $this->assertSame(0, SiteBuildRun::query()->count());
+        Queue::assertNotPushed(VerifySiteBuildJob::class);
 
-        $this->assertSame('success', $response['toast']['type']);
-        $this->assertSame('test', $run->fresh()->environment);
-        $this->assertSame('verifying', $run->fresh()->status);
-        Queue::assertPushed(VerifySiteBuildJob::class, fn (VerifySiteBuildJob $job): bool => $job->runId === $run->uuid);
+        $this->postJson('/webhook/feishu', $this->messagePayload('一键建站', 'evt-build-production'))->assertOk();
+        $productionRun = SiteBuildRun::query()->sole();
+        $this->assertSame('production', $productionRun->environment);
+        $this->assertSame('verifying', $productionRun->status);
+
+        // 不再次切换也必须能连续建站，防止默认环境被实现成一次性读取。
+        $this->postJson('/webhook/feishu', $this->messagePayload('一键建站', 'evt-build-production-again'))->assertOk();
+        $this->assertSame(2, SiteBuildRun::query()->where('environment', 'production')->count());
+
+        $this->postJson('/webhook/feishu', $this->messagePayload('切换测试环境', 'evt-switch-test'))->assertOk();
+        $this->postJson('/webhook/feishu', $this->messagePayload('一键建站', 'evt-build-test'))->assertOk();
+
+        $runs = SiteBuildRun::query()->orderBy('id')->get();
+        $this->assertCount(3, $runs);
+        $this->assertSame('test', $runs[2]->environment);
+        $this->assertSame('verifying', $runs[2]->status);
+        Queue::assertPushed(VerifySiteBuildJob::class, 3);
+    }
+
+    public function test_environment_switch_during_health_check_keeps_the_old_build_cancelled(): void
+    {
+        $run = $this->siteRun('verifying', ['environment' => 'test']);
+        $this->app->instance(HyperVBtAdapter::class, new class($run) extends HyperVBtAdapter
+        {
+            public function __construct(private readonly SiteBuildRun $run) {}
+
+            public function inspectCurrent(): array
+            {
+                app(SiteBuildAgent::class)->handleText(
+                    $this->run->session_id,
+                    '切换正式环境',
+                    $this->run->chat_id,
+                    'om_switch',
+                    $this->run->user_id,
+                );
+
+                return ['state' => 'healthy', 'details' => [
+                    'message' => '现有环境健康',
+                    'host' => '192.168.161.250',
+                    'public_url' => 'http://woo-bt-new.test/',
+                    'panel_url' => 'https://woo-bt-new.test:33375/panel',
+                ]];
+            }
+        });
+
+        $this->verify($run);
+
+        $this->assertSame('cancelled', $run->fresh()->status);
+        $this->assertNull($run->fresh()->wizard_step);
+        $this->assertFileDoesNotExist($this->generatedPath);
+        Http::assertNotSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '本次将创建新站点'));
     }
 
     public function test_unready_test_environment_blocks_site_build(): void
@@ -137,6 +172,8 @@ class StoreSiteConfigurationTest extends TestCase
 
         $run->refresh();
         $this->assertNull($run->wizard_step);
+        $this->assertSame('succeeded', $run->status);
+        $this->assertNotNull($run->finished_at);
 
         $sites = require $this->generatedPath;
         $this->assertCount(1, $sites);
@@ -144,6 +181,75 @@ class StoreSiteConfigurationTest extends TestCase
         $this->assertSame('新测试站', $sites[0]['label']);
         $this->assertSame('http://woo-bt-new.test/', $sites[0]['url']);
         $this->assertSame('192.168.161.250', $sites[0]['ipaddr']);
+    }
+
+    public function test_existing_configured_site_with_same_url_still_creates_a_new_site(): void
+    {
+        config(['services.store.sites' => [[
+            'name' => 'existing',
+            'label' => '已有站点',
+            'driver' => 'woocommerce',
+            'currency' => 'USD',
+            'url' => 'http://woo-bt-new.test/',
+            'consumer_key' => '',
+            'consumer_secret' => '',
+            'timeout' => 15,
+            'webhook_secret' => '',
+            'ipaddr' => '192.168.161.250',
+            'bt_domain' => 'https://woo-bt-new.test:33375/panel',
+        ]]]);
+        $this->fakeInspection(['state' => 'healthy', 'details' => [
+            'message' => '现有环境健康',
+            'host' => '192.168.161.250',
+            'public_url' => 'http://woo-bt-new.test/',
+            'panel_url' => 'https://woo-bt-new.test:33375/panel',
+        ]]);
+        $run = $this->siteRun('verifying', ['environment' => 'test']);
+
+        $this->verify($run);
+
+        $this->assertSame('collecting', $run->fresh()->status);
+        $this->assertSame('site_name', $run->fresh()->wizard_step);
+
+        $agent = app(SiteBuildAgent::class);
+        $this->assertTrue($agent->handleText($run->session_id, 'newshop', 'oc_chat', 'om_msg', 'ou_user'));
+        $this->assertSame('site_label', $run->fresh()->wizard_step);
+        $this->assertTrue($agent->handleText($run->session_id, '新站点', 'oc_chat', 'om_msg', 'ou_user'));
+
+        $this->assertSame('succeeded', $run->fresh()->status);
+        $sites = require $this->generatedPath;
+        $this->assertCount(1, $sites);
+        $this->assertSame('newshop', $sites[0]['name']);
+        $this->assertSame('http://woo-bt-new.test/', $sites[0]['url']);
+    }
+
+    public function test_existing_generated_site_with_same_url_does_not_skip_creation(): void
+    {
+        app(GeneratedStoreSites::class)->put([
+            'name' => 'generated',
+            'label' => '已生成站点',
+            'driver' => 'woocommerce',
+            'currency' => 'USD',
+            'url' => 'http://woo-bt-new.test/',
+            'consumer_key' => '',
+            'consumer_secret' => '',
+            'timeout' => 15,
+            'webhook_secret' => '',
+            'ipaddr' => '192.168.161.250',
+            'bt_domain' => 'https://woo-bt-new.test:33375/panel',
+        ]);
+        $this->fakeInspection(['state' => 'healthy', 'details' => [
+            'message' => '现有环境健康',
+            'host' => '192.168.161.250',
+            'public_url' => 'http://woo-bt-new.test/',
+            'panel_url' => 'https://woo-bt-new.test:33375/panel',
+        ]]);
+        $run = $this->siteRun('verifying', ['environment' => 'test']);
+
+        $this->verify($run);
+
+        $this->assertSame('collecting', $run->fresh()->status);
+        $this->assertSame('site_name', $run->fresh()->wizard_step);
     }
 
     public function test_site_name_that_already_exists_is_rejected(): void
@@ -155,6 +261,17 @@ class StoreSiteConfigurationTest extends TestCase
 
         $this->assertSame('site_name', $run->fresh()->wizard_step);
         $this->assertFileDoesNotExist($this->generatedPath);
+    }
+
+    public function test_queue_failure_can_close_a_run_that_already_entered_site_collection(): void
+    {
+        $run = $this->siteRun('collecting', ['wizard_step' => 'site_name', 'environment' => 'test']);
+
+        (new VerifySiteBuildJob($run->uuid))->failed(new RuntimeException('worker stopped'));
+
+        $this->assertSame('failed', $run->fresh()->status);
+        $this->assertNull($run->fresh()->wizard_step);
+        $this->assertNotNull($run->fresh()->finished_at);
     }
 
     public function test_cancel_phrase_exits_site_build_and_releases_chat(): void
@@ -217,10 +334,11 @@ class StoreSiteConfigurationTest extends TestCase
             'wizard_step' => 'domain',
         ]);
 
+        $this->postJson('/webhook/feishu', $this->messagePayload('切换测试环境', 'evt-select-build-environment'))->assertOk();
         $this->postJson('/webhook/feishu', $this->messagePayload('一键建站', 'evt-switch-to-build'))->assertOk();
 
         $this->assertSame('cancelled', $environment->fresh()->status);
-        $this->assertSame('collecting', SiteBuildRun::query()->sole()->status);
+        $this->assertSame('verifying', SiteBuildRun::query()->sole()->status);
     }
 
     private function verify(SiteBuildRun $run): void

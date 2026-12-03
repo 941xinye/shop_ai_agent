@@ -60,20 +60,16 @@ class VerifySiteBuildJob implements ShouldQueue
             return;
         }
 
-        $run->forceFill([
+        if (! $this->transition($run, ['verifying'], [
             'status' => 'collecting',
             'wizard_step' => null,
             'result' => $inspection['details'],
-        ])->save();
-
-        $siteSetup->announce($run->fresh());
-
-        $fresh = $run->fresh();
-
-        if ($fresh->status === 'collecting' && $fresh->wizard_step === null) {
-            // 已有同地址站点时 announce 只做提示，不再需要补充配置。
-            $fresh->forceFill(['status' => 'succeeded', 'finished_at' => now()])->save();
+        ])) {
+            return;
         }
+
+        // 无论是否已有同地址站点，都必须继续收集新站点信息，不能在此处提前完成。
+        $siteSetup->announce($run);
     }
 
     public function failed(Throwable $e): void
@@ -105,7 +101,7 @@ class VerifySiteBuildJob implements ShouldQueue
         $parameters = $setup->parameters ?? [];
         $domain = (string) ($parameters['domain'] ?? '');
 
-        $run->forceFill([
+        if (! $this->transition($run, ['verifying'], [
             'status' => 'succeeded',
             'finished_at' => now(),
             'result' => [
@@ -115,21 +111,44 @@ class VerifySiteBuildJob implements ShouldQueue
                     'ipaddr' => (string) ($parameters['host'] ?? ''),
                 ],
             ],
-        ])->save();
+        ])) {
+            return;
+        }
 
-        $this->notify($run->fresh(), $cards);
+        $this->notify($run, $cards);
     }
 
     private function fail(SiteBuildRun $run, SiteBuildCardBuilder $cards, string $message): void
     {
-        $run->forceFill([
+        if (! $this->transition($run, ['verifying', 'collecting'], [
             'status' => 'failed',
             'wizard_step' => null,
             'last_error' => mb_substr($message, 0, 1000),
             'finished_at' => now(),
-        ])->save();
+        ])) {
+            return;
+        }
 
-        $this->notify($run->fresh(), $cards);
+        $this->notify($run, $cards);
+    }
+
+    /**
+     * 只允许处于指定前置状态的任务消费结果，防止切换环境后旧任务覆盖 cancelled 状态。
+     * 先经模型 forceFill 完成 JSON 与时间字段转换，再用状态条件执行原子更新。
+     *
+     * @param  array<int, string>  $fromStatuses
+     * @param  array<string, mixed>  $attributes
+     */
+    private function transition(SiteBuildRun $run, array $fromStatuses, array $attributes): bool
+    {
+        $run->forceFill($attributes);
+        $updated = SiteBuildRun::query()
+            ->whereKey($run->getKey())
+            ->whereIn('status', $fromStatuses)
+            ->update($run->getDirty());
+        $run->refresh();
+
+        return $updated === 1;
     }
 
     private function notify(SiteBuildRun $run, SiteBuildCardBuilder $cards): void

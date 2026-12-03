@@ -6,6 +6,7 @@ use App\Agent\EnvironmentSetup\EnvironmentSetupAgent;
 use App\Jobs\ExecuteEnvironmentSetupJob;
 use App\Jobs\FeishuMessageJob;
 use App\Jobs\InspectEnvironmentSetupJob;
+use App\Jobs\VerifySiteBuildJob;
 use App\Models\EnvironmentSetupRun;
 use App\Models\SiteBuildRun;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -380,6 +381,10 @@ class EnvironmentSetupFlowTest extends TestCase
 
             return ($card['header']['title']['content'] ?? '') === '建站助手菜单'
                 && str_contains($encoded, 'menu_environment_test')
+                && str_contains($encoded, 'menu_site_build_environment_test')
+                && str_contains($encoded, 'menu_site_build_environment_production')
+                && str_contains($encoded, 'menu_site_environment_current')
+                && str_contains($encoded, 'menu_site_environment_sites')
                 && str_contains($encoded, 'menu_site_build')
                 && str_contains($encoded, 'menu_clone')
                 && str_contains($encoded, 'menu_collect')
@@ -394,6 +399,37 @@ class EnvironmentSetupFlowTest extends TestCase
         ], 'evt-menu-collect'))->assertOk()->assertJsonPath('toast.type', 'info');
 
         Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '规划中'));
+    }
+
+    public function test_menu_site_build_without_a_default_environment_does_not_claim_to_start(): void
+    {
+        Queue::fake();
+
+        $this->postJson('/webhook/feishu/card', $this->cardPayload([
+            'action' => 'menu_site_build',
+        ], 'evt-menu-build-without-environment'))->assertOk()->assertJsonPath('toast.type', 'info');
+
+        $this->assertSame(0, SiteBuildRun::query()->count());
+        Queue::assertNotPushed(VerifySiteBuildJob::class);
+    }
+
+    public function test_menu_environment_switch_is_reused_by_the_next_site_build(): void
+    {
+        Queue::fake();
+
+        $this->postJson('/webhook/feishu/card', $this->cardPayload([
+            'action' => 'menu_site_build_environment_production',
+        ], 'evt-menu-switch-production'))->assertOk()->assertJsonPath('toast.type', 'success');
+
+        $this->assertSame(0, SiteBuildRun::query()->count());
+        Queue::assertNotPushed(VerifySiteBuildJob::class);
+
+        $this->postJson('/webhook/feishu', $this->messagePayload('一键建站', 'evt-build-after-menu-switch'))->assertOk();
+
+        $run = SiteBuildRun::query()->sole();
+        $this->assertSame('production', $run->environment);
+        $this->assertSame('verifying', $run->status);
+        Queue::assertPushed(VerifySiteBuildJob::class, 1);
     }
 
     public function test_menu_button_starts_test_environment_setup_deterministically(): void

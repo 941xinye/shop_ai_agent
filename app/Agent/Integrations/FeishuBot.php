@@ -5,6 +5,7 @@ namespace App\Agent\Integrations;
 use App\Agent\AssistantMenu;
 use App\Agent\CustomerServiceAgent;
 use App\Agent\EnvironmentSetup\EnvironmentSetupAgent;
+use App\Agent\EnvironmentSetup\EnvironmentSitesAgent;
 use App\Agent\EnvironmentSetup\SiteBuildAgent;
 use App\Jobs\FeishuMessageJob;
 use Illuminate\Support\Facades\Cache;
@@ -30,7 +31,9 @@ class FeishuBot
 • 售后：退货政策、优惠券，例「电子品类怎么退货？」「WELCOME10 能用吗？」
 • 站点：查看或切换站点，例「有哪些站点？」「切到美国站」
 • 环境搭建：输入「测试环境搭建」或「正式环境搭建」
-• 一键建站：环境搭建完成后输入「一键建站」
+• 建站环境：输入「切换测试环境」或「切换正式环境」，选择会持续保留
+• 环境站点：输入「查询当前环境」「环境站点列表」，删除请输入「删除站点 <访问地址>」
+• 一键建站：切换默认建站环境并确认环境就绪后，输入「一键建站」创建新站点
 • 建站系列：输入「菜单」查看仿站、采集、导入入口（后三项规划中）
 • 人工客服：投诉、纠纷或需要人工时，说「转人工」
 
@@ -48,6 +51,7 @@ TEXT;
         private readonly CurrentStoreManager $stores,
         private readonly EnvironmentSetupAgent $environmentSetup,
         private readonly SiteBuildAgent $siteBuild,
+        private readonly EnvironmentSitesAgent $environmentSites,
         private readonly AssistantMenu $menu,
     ) {}
 
@@ -142,11 +146,16 @@ TEXT;
             return;
         }
 
-        // 「一键建站」优先进入建站向导，避免正在收集的环境搭建向导把它当成普通输入。
-        if ($text === '一键建站') {
+        // 建站入口、环境切换与环境站点管理优先于其他向导，避免进行中的向导把这些确定性指令当成普通输入。
+        if (in_array($text, ['一键建站', '切换测试环境', '切换正式环境'], true)) {
             if ($this->siteBuild->handleText($sessionId, $text, $chatId, $messageId, $userId)) {
                 return;
             }
+        }
+
+        if ($this->isEnvironmentSitesCommand($text)
+            && $this->environmentSites->handleText($sessionId, $text, $chatId, $messageId, $userId)) {
+            return;
         }
 
         if ($this->environmentSetup->handleText($sessionId, $text, $chatId, $messageId, $userId)) {
@@ -243,6 +252,16 @@ TEXT;
 
             return $this->toast('error', '处理失败，请稍后再试');
         }
+    }
+
+    /**
+     * 环境站点管理的确定性指令，需要在其他向导之前拦截。
+     */
+    private function isEnvironmentSitesCommand(string $text): bool
+    {
+        return in_array($text, [EnvironmentSitesAgent::CURRENT_PHRASE, EnvironmentSitesAgent::LIST_PHRASE], true)
+            || str_starts_with($text, EnvironmentSitesAgent::DELETE_PREFIX)
+            || str_starts_with($text, EnvironmentSitesAgent::CONFIRM_PREFIX);
     }
 
     /**

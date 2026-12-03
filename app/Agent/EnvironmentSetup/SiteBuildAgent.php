@@ -6,6 +6,7 @@ use App\Agent\Integrations\FeishuClient;
 use App\Jobs\VerifySiteBuildJob;
 use App\Models\EnvironmentSetupRun;
 use App\Models\SiteBuildRun;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 
 /**
@@ -21,7 +22,32 @@ class SiteBuildAgent
 
     public function handleText(string $sessionId, string $text, string $chatId, string $messageId, string $userId): bool
     {
+        $switchedEnvironment = match ($text) {
+            '切换测试环境' => 'test',
+            '切换正式环境' => 'production',
+            default => null,
+        };
+
+        if ($switchedEnvironment !== null) {
+            // 默认环境按会话永久缓存，只有显式切换才覆盖，不随单次建站任务结束而清除。
+            Cache::forever($this->environmentCacheKey($sessionId), $switchedEnvironment);
+            $this->cancelCollecting($sessionId);
+
+            $label = $switchedEnvironment === 'test' ? '测试环境' : '正式环境';
+            $this->client->replyText($messageId, "已切换默认建站环境：{$label}。后续一键建站将持续使用该环境，直到下次切换。");
+
+            return true;
+        }
+
         if ($text === '一键建站') {
+            $environment = $this->defaultEnvironment($sessionId);
+
+            if ($environment === null) {
+                $this->client->replyText($messageId, '请先单独切换默认建站环境：输入「切换测试环境」或「切换正式环境」。切换后会持续生效，再输入「一键建站」即可创建新站点。');
+
+                return true;
+            }
+
             $this->cancelCollecting($sessionId);
             $this->cancelCollectingEnvironmentSetups($sessionId);
 
@@ -31,13 +57,14 @@ class SiteBuildAgent
                 'user_id' => $userId,
                 'chat_id' => $chatId,
                 'message_id' => $messageId,
-                'environment' => 'pending',
-                'status' => 'collecting',
-                'wizard_step' => 'environment',
+                'environment' => $environment,
+                'status' => 'verifying',
+                'wizard_step' => null,
                 'parameters' => [],
             ]);
 
-            $this->client->replyCard($messageId, $this->cards->environmentCard($run));
+            VerifySiteBuildJob::dispatch($run->uuid);
+            $this->client->replyCard($messageId, $this->cards->statusCard($run));
 
             return true;
         }
@@ -70,12 +97,6 @@ class SiteBuildAgent
             return false;
         }
 
-        if ($active->wizard_step === 'environment') {
-            $this->client->replyText($messageId, '请使用上方卡片选择要建站的环境。');
-
-            return true;
-        }
-
         $this->siteSetup->continue($active, $text, $messageId);
 
         return true;
@@ -104,7 +125,6 @@ class SiteBuildAgent
         }
 
         return match ($action) {
-            'site_build_select' => $this->selectEnvironment($run, (string) ($value['environment'] ?? '')),
             'site_build_cancel' => $this->cancel($run),
             'site_build_retry' => $this->retry($run),
             default => $this->toast('info', '暂不支持该操作'),
@@ -112,22 +132,18 @@ class SiteBuildAgent
     }
 
     /**
-     * @return array<string, mixed>
+     * 读取当前会话持续使用的建站环境；无选择或缓存值异常时要求重新切换。
      */
-    private function selectEnvironment(SiteBuildRun $run, string $environment): array
+    public function defaultEnvironment(string $sessionId): ?string
     {
-        if ($run->status !== 'collecting' || $run->wizard_step !== 'environment') {
-            return $this->toast('info', '环境选择已处理或任务已结束');
-        }
+        $environment = Cache::get($this->environmentCacheKey($sessionId));
 
-        if (! in_array($environment, ['test', 'production'], true)) {
-            return $this->toast('error', '不支持该环境');
-        }
+        return in_array($environment, ['test', 'production'], true) ? $environment : null;
+    }
 
-        $run->forceFill(['environment' => $environment, 'status' => 'verifying', 'wizard_step' => null])->save();
-        VerifySiteBuildJob::dispatch($run->uuid);
-
-        return $this->toast('success', '正在校验环境是否就绪');
+    private function environmentCacheKey(string $sessionId): string
+    {
+        return 'site_build_default_environment:'.$sessionId;
     }
 
     /**

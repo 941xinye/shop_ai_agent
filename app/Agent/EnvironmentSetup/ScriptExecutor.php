@@ -57,9 +57,10 @@ class ScriptExecutor
      * 已有测试环境使用预先登记的私钥和 known_hosts，不读取私钥进入模型或日志。
      *
      * @param  array{host: string, port: int, username: string, private_key_path: string, known_hosts_path: string}  $connection
+     * @param  array<int, string>  $remoteCommand  远程执行命令，默认 bash -s；需要提权时传 sudo -n bash -s
      * @return array{successful: bool, output: string, error: string}
      */
-    public function sshKeyFile(array $connection, string $script, int $timeout = 300): array
+    public function sshKeyFile(array $connection, string $script, int $timeout = 300, array $remoteCommand = ['bash', '-s']): array
     {
         if (! is_file($connection['private_key_path']) || ! is_readable($connection['private_key_path'])
             || ! is_file($connection['known_hosts_path']) || ! is_readable($connection['known_hosts_path'])) {
@@ -75,7 +76,7 @@ class ScriptExecutor
             '-o', 'StrictHostKeyChecking=yes',
             '-o', 'UserKnownHostsFile='.$connection['known_hosts_path'],
             $connection['username'].'@'.$connection['host'],
-            'bash', '-s',
+            ...$remoteCommand,
         ], $script, $timeout);
     }
 
