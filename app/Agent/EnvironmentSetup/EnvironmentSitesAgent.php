@@ -7,7 +7,7 @@ use App\Jobs\DeleteEnvironmentSiteJob;
 use Illuminate\Support\Facades\Cache;
 
 /**
- * 目标环境站点管理：查询当前环境、列出环境站点、按访问地址删除站点。
+ * 目标环境站点管理：查询当前环境、列出环境站点、按访问地址或站点标识删除站点。
  *
  * 删除前必须通过站点商品接口确认无产品数据，并要求用户二次确认；
  * 确认后投递队列任务，在队列中复检并删除服务器站点与对应的生成配置。
@@ -118,12 +118,19 @@ class EnvironmentSitesAgent
         }
 
         if ($rawUrl === '') {
-            $this->client->replyText($messageId, '用法：删除站点 <访问地址>，例如「删除站点 http://woo-bt-new.test/」。');
+            $this->client->replyText($messageId, '用法：删除站点 <访问地址|站点标识>，例如「删除站点 http://woo-bt-new.test/」或「删除站点 newshop」。');
 
             return;
         }
 
-        $matches = $this->catalog->findByUrl($environment, $rawUrl);
+        $matches = $this->resolveSites($environment, $rawUrl);
+
+        if (count(array_unique(array_column($matches, 'url'))) > 1) {
+            $this->client->replyText($messageId, '标识 '.$rawUrl.' 对应多个不同地址的站点，请改用访问地址删除。');
+
+            return;
+        }
+
         $generated = array_values(array_filter($matches, static fn (array $site): bool => $site['source'] === 'generated'));
 
         if ($generated === []) {
@@ -141,6 +148,12 @@ class EnvironmentSitesAgent
             return;
         }
 
+        // 同一地址的多条生成配置代表同一个服务器站点，删除时一并移除
+        $sameUrlGenerated = array_values(array_filter(
+            $this->catalog->findByUrl($environment, $site['url']),
+            static fn (array $item): bool => $item['source'] === 'generated',
+        ));
+
         $hasProducts = $this->inspector->hasProducts($site);
 
         if ($hasProducts === true) {
@@ -155,9 +168,9 @@ class EnvironmentSitesAgent
             return;
         }
 
-        $names = array_values(array_unique(array_column($generated, 'name')));
+        $names = array_values(array_unique(array_column($sameUrlGenerated, 'name')));
 
-        Cache::put($this->pendingKey($sessionId, $environment, $rawUrl), [
+        Cache::put($this->pendingKey($sessionId, $environment, $site['url']), [
             'environment' => $environment,
             'names' => $names,
             'domain' => $domain,
@@ -176,7 +189,7 @@ class EnvironmentSitesAgent
         // 同地址可能还有手工静态配置，无法自动改写 PHP 配置文件，必须显式提醒
         $staticSites = array_values(array_filter(
             $this->catalog->staticTestSites(),
-            fn (array $site): bool => $this->sameUrl($site['url'], $rawUrl),
+            fn (array $item): bool => $this->sameUrl($item['url'], $site['url']),
         ));
 
         if ($staticSites !== []) {
@@ -197,8 +210,18 @@ class EnvironmentSitesAgent
             return;
         }
 
-        $key = $this->pendingKey($sessionId, $environment, $rawUrl);
-        $pending = Cache::pull($key);
+        $resolved = array_values(array_filter(
+            $this->resolveSites($environment, $rawUrl),
+            static fn (array $site): bool => $site['source'] === 'generated',
+        ));
+
+        if ($resolved === []) {
+            $this->client->replyText($messageId, '删除确认已过期或不存在，请重新输入「删除站点 '.$rawUrl.'」。');
+
+            return;
+        }
+
+        $pending = Cache::pull($this->pendingKey($sessionId, $environment, $resolved[0]['url']));
 
         if (! is_array($pending) || ($pending['environment'] ?? null) !== $environment) {
             $this->client->replyText($messageId, '删除确认已过期或不存在，请重新输入「删除站点 '.$rawUrl.'」。');
@@ -206,7 +229,7 @@ class EnvironmentSitesAgent
             return;
         }
 
-        $matches = $this->catalog->findByUrl($environment, $rawUrl);
+        $matches = $this->catalog->findByUrl($environment, (string) $pending['url']);
         $currentNames = array_values(array_unique(array_column(
             array_filter($matches, static fn (array $site): bool => $site['source'] === 'generated'),
             'name',
@@ -236,19 +259,32 @@ class EnvironmentSitesAgent
 
     private function replyMissingSite(string $rawUrl, string $messageId): void
     {
+        $target = mb_strtolower(trim($rawUrl));
         $staticMatches = array_values(array_filter(
             $this->catalog->staticTestSites(),
-            fn (array $site): bool => $this->sameUrl($site['url'], $rawUrl),
+            fn (array $site): bool => $this->sameUrl($site['url'], $rawUrl) || mb_strtolower($site['name']) === $target,
         ));
 
         if ($staticMatches !== []) {
             $names = implode('、', array_map(static fn (array $site): string => (string) $site['name'], $staticMatches));
-            $this->client->replyText($messageId, '地址 '.$rawUrl.' 对应静态站点配置 '.$names.'，需人工编辑配置文件删除，当前不支持自动删除。');
+            $this->client->replyText($messageId, '地址或标识 '.$rawUrl.' 对应静态站点配置 '.$names.'，需人工编辑配置文件删除，当前不支持自动删除。');
 
             return;
         }
 
-        $this->client->replyText($messageId, '当前测试环境未找到地址为 '.$rawUrl.' 的站点。');
+        $this->client->replyText($messageId, '当前测试环境未找到地址或标识为 '.$rawUrl.' 的站点。');
+    }
+
+    /**
+     * 访问地址包含协议前缀时按地址匹配，否则按站点标识匹配。
+     *
+     * @return array<int, array{name: string, label: string, url: string, driver: string, source: string}>
+     */
+    private function resolveSites(string $environment, string $key): array
+    {
+        return str_contains($key, '://')
+            ? $this->catalog->findByUrl($environment, $key)
+            : $this->catalog->findByName($environment, $key);
     }
 
     private function environmentLabel(string $environment): string

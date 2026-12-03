@@ -3,13 +3,17 @@
 namespace App\Providers;
 
 use App\Agent\ContextCompressor;
+use App\Agent\EnvironmentSetup\BtSiteProvisioner;
 use App\Agent\EnvironmentSetup\BtSiteServerRemover;
+use App\Agent\EnvironmentSetup\DnsDomainResolver;
+use App\Agent\EnvironmentSetup\DomainResolver;
 use App\Agent\EnvironmentSetup\EnvironmentAdapterRegistry;
 use App\Agent\EnvironmentSetup\EnvironmentPlanFactory;
 use App\Agent\EnvironmentSetup\EnvironmentSitesAgent;
 use App\Agent\EnvironmentSetup\HyperVBtAdapter;
 use App\Agent\EnvironmentSetup\PlannedEnvironmentExecutor;
 use App\Agent\EnvironmentSetup\ProcessRunner;
+use App\Agent\EnvironmentSetup\SiteProvisioner;
 use App\Agent\EnvironmentSetup\SiteServerRemover;
 use App\Agent\EnvironmentSetup\SymfonyProcessRunner;
 use App\Agent\EnvironmentSetup\TemplateEnvironmentAdapter;
@@ -58,8 +62,10 @@ class AppServiceProvider extends ServiceProvider
 
         $this->app->bind(ProcessRunner::class, SymfonyProcessRunner::class);
 
-        // 站点删除通过独立接口绑定，测试可替换为不执行远程命令的替身
+        // 站点删除与创建通过独立接口绑定，测试可替换为不执行远程命令的替身
         $this->app->bind(SiteServerRemover::class, BtSiteServerRemover::class);
+        $this->app->bind(DomainResolver::class, DnsDomainResolver::class);
+        $this->app->bind(SiteProvisioner::class, BtSiteProvisioner::class);
 
         $this->app->singleton(EnvironmentSitesAgent::class);
         $this->app->singleton(EnvironmentAdapterRegistry::class, function ($app): EnvironmentAdapterRegistry {

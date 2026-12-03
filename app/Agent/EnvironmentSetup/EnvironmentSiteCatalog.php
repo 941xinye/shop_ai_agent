@@ -42,6 +42,25 @@ class EnvironmentSiteCatalog
     }
 
     /**
+     * 按站点标识查找当前环境内的站点；标识忽略大小写。
+     *
+     * @return array<int, array{name: string, label: string, url: string, driver: string, source: string}>
+     */
+    public function findByName(string $environment, string $name): array
+    {
+        $target = mb_strtolower(trim($name));
+
+        if ($target === '') {
+            return [];
+        }
+
+        return array_values(array_filter(
+            $this->list($environment),
+            static fn (array $site): bool => mb_strtolower($site['name']) === $target,
+        ));
+    }
+
+    /**
      * 删除一键建站生成的站点配置；正式环境静态配置不支持自动移除。
      */
     public function removeGenerated(string $name): bool

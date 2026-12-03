@@ -2,11 +2,14 @@
 
 namespace Tests\Feature\Agent;
 
+use App\Agent\EnvironmentSetup\DomainResolver;
 use App\Agent\EnvironmentSetup\GeneratedStoreSites;
 use App\Agent\EnvironmentSetup\HyperVBtAdapter;
 use App\Agent\EnvironmentSetup\SiteBuildAgent;
 use App\Agent\EnvironmentSetup\SiteBuildCardBuilder;
+use App\Agent\EnvironmentSetup\SiteProvisioner;
 use App\Agent\EnvironmentSetup\TestStoreSiteSetup;
+use App\Jobs\ProvisionSiteBuildJob;
 use App\Jobs\VerifySiteBuildJob;
 use App\Models\EnvironmentSetupRun;
 use App\Models\SiteBuildRun;
@@ -26,6 +29,12 @@ class StoreSiteConfigurationTest extends TestCase
 
     private string $generatedPath;
 
+    /** 记录域名解析请求并返回预设地址的测试替身 */
+    private object $resolver;
+
+    /** 记录服务器站点创建请求的测试替身 */
+    private object $provisioner;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -42,6 +51,9 @@ class StoreSiteConfigurationTest extends TestCase
         $this->generatedPath = tempnam(sys_get_temp_dir(), 'shopagent-sites-');
         unlink($this->generatedPath);
         config(['environment_setup.test.store_sites_path' => $this->generatedPath]);
+
+        $this->bindDomainResolver();
+        $this->bindProvisioner();
 
         Http::fake(function (Request $request) {
             if (str_contains($request->url(), 'tenant_access_token')) {
@@ -148,43 +160,94 @@ class StoreSiteConfigurationTest extends TestCase
         Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '请先完成测试环境搭建'));
     }
 
-    public function test_ready_test_environment_asks_for_site_name_and_writes_config_after_label(): void
+    public function test_ready_test_environment_collects_domain_name_and_label_then_creates_the_site(): void
     {
+        Queue::fake();
         $this->fakeInspection(['state' => 'healthy', 'details' => [
             'message' => '现有环境健康',
             'host' => '192.168.161.250',
             'public_url' => 'http://woo-bt-new.test/',
             'panel_url' => 'https://woo-bt-new.test:33375/panel',
         ]]);
+        $this->resolveDomain('newshop.test');
         $run = $this->siteRun('verifying', ['environment' => 'test']);
 
         $this->verify($run);
 
         $this->assertSame('collecting', $run->fresh()->status);
-        $this->assertSame('site_name', $run->fresh()->wizard_step);
-        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '站点标识'));
+        $this->assertSame('site_domain', $run->fresh()->wizard_step);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '域名'));
 
         $agent = app(SiteBuildAgent::class);
+        $this->assertTrue($agent->handleText($run->session_id, 'http://newshop.test/', 'oc_chat', 'om_msg', 'ou_user'));
+        $this->assertSame('site_name', $run->fresh()->wizard_step);
+        $this->assertSame([], $this->provisioner->provisioned);
+
         $this->assertTrue($agent->handleText($run->session_id, 'woobtnew', 'oc_chat', 'om_msg', 'ou_user'));
         $this->assertSame('site_label', $run->fresh()->wizard_step);
 
         $this->assertTrue($agent->handleText($run->session_id, '新测试站', 'oc_chat', 'om_msg', 'ou_user'));
 
+        // 站点创建必须进入队列，不能在飞书回调线程执行
+        $this->assertSame('provisioning', $run->fresh()->status);
+        $this->assertSame([], $this->provisioner->provisioned);
+        Queue::assertPushed(ProvisionSiteBuildJob::class, 1);
+
+        $this->runPushedProvisionJob();
+
         $run->refresh();
         $this->assertNull($run->wizard_step);
         $this->assertSame('succeeded', $run->status);
         $this->assertNotNull($run->finished_at);
+        $this->assertSame(['newshop.test'], $this->provisioner->provisioned);
 
         $sites = require $this->generatedPath;
         $this->assertCount(1, $sites);
         $this->assertSame('woobtnew', $sites[0]['name']);
         $this->assertSame('新测试站', $sites[0]['label']);
-        $this->assertSame('http://woo-bt-new.test/', $sites[0]['url']);
+        $this->assertSame('http://newshop.test/', $sites[0]['url']);
         $this->assertSame('192.168.161.250', $sites[0]['ipaddr']);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), 'newshop.test'));
     }
 
-    public function test_existing_configured_site_with_same_url_still_creates_a_new_site(): void
+    public function test_site_domain_must_resolve_to_the_test_environment_host(): void
     {
+        $this->resolveDomain('remote.test', ['10.0.0.8']);
+        $run = $this->collectingAtDomain();
+
+        app(SiteBuildAgent::class)->handleText($run->session_id, 'remote.test', 'oc_chat', 'om_msg', 'ou_user');
+
+        $this->assertSame('site_domain', $run->fresh()->wizard_step);
+        $this->assertSame([], $this->provisioner->provisioned);
+        $this->assertFileDoesNotExist($this->generatedPath);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '未解析到测试环境'));
+    }
+
+    public function test_unresolvable_site_domain_is_rejected(): void
+    {
+        $run = $this->collectingAtDomain();
+
+        app(SiteBuildAgent::class)->handleText($run->session_id, 'missing.test', 'oc_chat', 'om_msg', 'ou_user');
+
+        $this->assertSame('site_domain', $run->fresh()->wizard_step);
+        $this->assertFileDoesNotExist($this->generatedPath);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '无法解析'));
+    }
+
+    public function test_invalid_site_domain_is_rejected_before_resolution(): void
+    {
+        $run = $this->collectingAtDomain();
+
+        app(SiteBuildAgent::class)->handleText($run->session_id, 'not a domain', 'oc_chat', 'om_msg', 'ou_user');
+
+        $this->assertSame('site_domain', $run->fresh()->wizard_step);
+        $this->assertSame([], $this->resolver->queries);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '域名格式'));
+    }
+
+    public function test_existing_site_with_the_same_domain_is_rejected(): void
+    {
+        config(['environment_setup.test.host' => '192.168.161.250']);
         config(['services.store.sites' => [[
             'name' => 'existing',
             'label' => '已有站点',
@@ -208,22 +271,39 @@ class StoreSiteConfigurationTest extends TestCase
 
         $this->verify($run);
 
-        $this->assertSame('collecting', $run->fresh()->status);
-        $this->assertSame('site_name', $run->fresh()->wizard_step);
+        $this->assertSame('site_domain', $run->fresh()->wizard_step);
 
-        $agent = app(SiteBuildAgent::class);
-        $this->assertTrue($agent->handleText($run->session_id, 'newshop', 'oc_chat', 'om_msg', 'ou_user'));
-        $this->assertSame('site_label', $run->fresh()->wizard_step);
-        $this->assertTrue($agent->handleText($run->session_id, '新站点', 'oc_chat', 'om_msg', 'ou_user'));
+        app(SiteBuildAgent::class)->handleText($run->session_id, 'http://woo-bt-new.test/', 'oc_chat', 'om_msg', 'ou_user');
 
-        $this->assertSame('succeeded', $run->fresh()->status);
-        $sites = require $this->generatedPath;
-        $this->assertCount(1, $sites);
-        $this->assertSame('newshop', $sites[0]['name']);
-        $this->assertSame('http://woo-bt-new.test/', $sites[0]['url']);
+        $this->assertSame('site_domain', $run->fresh()->wizard_step);
+        $this->assertSame([], $this->provisioner->provisioned);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '已被站点'));
     }
 
-    public function test_existing_generated_site_with_same_url_does_not_skip_creation(): void
+    public function test_different_domain_can_be_created_when_an_existing_site_uses_another_domain(): void
+    {
+        config(['services.store.sites' => [[
+            'name' => 'existing',
+            'label' => '已有站点',
+            'driver' => 'woocommerce',
+            'currency' => 'USD',
+            'url' => 'http://woo-bt-new.test/',
+            'consumer_key' => '',
+            'consumer_secret' => '',
+            'timeout' => 15,
+            'webhook_secret' => '',
+            'ipaddr' => '192.168.161.250',
+            'bt_domain' => 'https://woo-bt-new.test:33375/panel',
+        ]]]);
+        $this->createSiteThroughDomain('newshop.test', 'newshop', '新站点');
+
+        $this->assertSame(['newshop.test'], $this->provisioner->provisioned);
+        $sites = require $this->generatedPath;
+        $this->assertCount(1, $sites);
+        $this->assertSame('http://newshop.test/', $sites[0]['url']);
+    }
+
+    public function test_existing_generated_site_with_the_same_domain_is_rejected(): void
     {
         app(GeneratedStoreSites::class)->put([
             'name' => 'generated',
@@ -248,8 +328,49 @@ class StoreSiteConfigurationTest extends TestCase
 
         $this->verify($run);
 
+        // 已有生成站点时仍进入域名步骤，不会提前成功或跳过创建校验。
         $this->assertSame('collecting', $run->fresh()->status);
-        $this->assertSame('site_name', $run->fresh()->wizard_step);
+        $this->assertSame('site_domain', $run->fresh()->wizard_step);
+
+        app(SiteBuildAgent::class)->handleText($run->session_id, 'woo-bt-new.test', 'oc_chat', 'om_msg', 'ou_user');
+
+        $this->assertSame('site_domain', $run->fresh()->wizard_step);
+        $this->assertSame([], $this->provisioner->provisioned);
+    }
+
+    public function test_provisioning_failure_fails_the_run_without_writing_config(): void
+    {
+        Queue::fake();
+        $this->app->instance(SiteProvisioner::class, new class implements SiteProvisioner
+        {
+            public function provision(string $domain): void
+            {
+                throw new RuntimeException('站点模板不存在');
+            }
+        });
+        $run = $this->collectingAtDomain();
+        $run->forceFill([
+            'wizard_step' => 'site_label',
+            'parameters' => ['site_domain' => 'newshop.test', 'site_name' => 'newshop'],
+        ])->save();
+
+        app(SiteBuildAgent::class)->handleText($run->session_id, '新测试站', 'oc_chat', 'om_msg', 'ou_user');
+
+        $this->assertSame('provisioning', $run->fresh()->status);
+        Queue::assertPushed(ProvisionSiteBuildJob::class, 1);
+
+        $this->runPushedProvisionJob();
+
+        $run->refresh();
+        $this->assertSame('failed', $run->status);
+        $this->assertNull($run->wizard_step);
+        $this->assertStringContainsString('站点模板不存在', (string) $run->last_error);
+        $this->assertFileDoesNotExist($this->generatedPath);
+        Http::assertSent(function (Request $request): bool {
+            $text = json_decode((string) ($request['content'] ?? ''), true)['text'] ?? '';
+
+            return str_contains($text, '站点模板不存在') && str_contains($text, '未写入站点配置');
+        });
     }
 
     public function test_site_name_that_already_exists_is_rejected(): void
@@ -260,6 +381,19 @@ class StoreSiteConfigurationTest extends TestCase
         app(SiteBuildAgent::class)->handleText($run->session_id, 'local', 'oc_chat', 'om_msg', 'ou_user');
 
         $this->assertSame('site_name', $run->fresh()->wizard_step);
+        $this->assertFileDoesNotExist($this->generatedPath);
+    }
+
+    public function test_provision_job_failure_closes_a_run_that_is_still_provisioning(): void
+    {
+        $run = $this->siteRun('provisioning', ['environment' => 'test']);
+
+        (new ProvisionSiteBuildJob($run->uuid))->failed(new RuntimeException('worker stopped'));
+
+        $run->refresh();
+        $this->assertSame('failed', $run->status);
+        $this->assertNull($run->wizard_step);
+        $this->assertStringContainsString('站点创建中断', (string) $run->last_error);
         $this->assertFileDoesNotExist($this->generatedPath);
     }
 
@@ -339,6 +473,96 @@ class StoreSiteConfigurationTest extends TestCase
 
         $this->assertSame('cancelled', $environment->fresh()->status);
         $this->assertSame('verifying', SiteBuildRun::query()->sole()->status);
+    }
+
+    private function createSiteThroughDomain(string $domain, string $name, string $label): void
+    {
+        Queue::fake();
+        $this->resolveDomain($domain);
+        $run = $this->collectingAtDomain();
+        $agent = app(SiteBuildAgent::class);
+
+        $agent->handleText($run->session_id, $domain, 'oc_chat', 'om_msg', 'ou_user');
+        $agent->handleText($run->session_id, $name, 'oc_chat', 'om_msg', 'ou_user');
+        $agent->handleText($run->session_id, $label, 'oc_chat', 'om_msg', 'ou_user');
+
+        $this->runPushedProvisionJob();
+    }
+
+    /**
+     * @param  array<string, mixed>  $result
+     */
+    private function collectingAtDomain(array $result = [
+        'host' => '192.168.161.250',
+        'public_url' => 'http://woo-bt-new.test/',
+    ]): SiteBuildRun
+    {
+        $run = $this->siteRun('collecting', ['wizard_step' => 'site_domain', 'environment' => 'test']);
+        $run->forceFill(['result' => $result])->save();
+
+        return $run;
+    }
+
+    private function bindDomainResolver(): void
+    {
+        $this->resolver = new class implements DomainResolver
+        {
+            /** @var array<string, array<int, string>> */
+            public array $map = [];
+
+            /** @var array<int, string> */
+            public array $queries = [];
+
+            public function resolve(string $host): array
+            {
+                $this->queries[] = $host;
+
+                return $this->map[$host] ?? [];
+            }
+        };
+
+        $this->app->instance(DomainResolver::class, $this->resolver);
+    }
+
+    /**
+     * @param  array<int, string>  $addresses
+     */
+    private function resolveDomain(string $host, array $addresses = ['192.168.161.250']): void
+    {
+        $this->resolver->map[$host] = $addresses;
+    }
+
+    private function bindProvisioner(): void
+    {
+        $this->provisioner = new class implements SiteProvisioner
+        {
+            /** @var array<int, string> */
+            public array $provisioned = [];
+
+            public function provision(string $domain): void
+            {
+                $this->provisioned[] = $domain;
+            }
+        };
+
+        $this->app->instance(SiteProvisioner::class, $this->provisioner);
+    }
+
+    /**
+     * 取出队列中的站点创建任务并在当前进程执行，便于断言服务器创建与配置写入。
+     */
+    private function runPushedProvisionJob(): void
+    {
+        $job = null;
+
+        Queue::assertPushed(ProvisionSiteBuildJob::class, function (ProvisionSiteBuildJob $pushed) use (&$job): bool {
+            $job = $pushed;
+
+            return true;
+        });
+
+        $this->assertInstanceOf(ProvisionSiteBuildJob::class, $job);
+        $job->handle(app(TestStoreSiteSetup::class));
     }
 
     private function verify(SiteBuildRun $run): void

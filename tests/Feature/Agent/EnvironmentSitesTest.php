@@ -129,7 +129,50 @@ class EnvironmentSitesTest extends TestCase
         $this->postJson('/webhook/feishu', $this->messagePayload('删除站点 http://unknown.test/', 'evt-delete-unknown'))->assertOk();
 
         $this->assertSame([], $this->remover->removed);
-        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '未找到地址为'));
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '未找到地址或标识为'));
+    }
+
+    public function test_delete_by_site_name_removes_the_site(): void
+    {
+        $this->putGeneratedSite('newshop', '新测试站', 'http://woo-bt-new.test/');
+
+        $this->postJson('/webhook/feishu', $this->messagePayload('切换测试环境', 'evt-delete-name-switch'))->assertOk();
+        $this->postJson('/webhook/feishu', $this->messagePayload('删除站点 newshop', 'evt-delete-name'))->assertOk();
+
+        Http::assertSent(function (Request $request): bool {
+            $text = json_decode((string) ($request['content'] ?? ''), true)['text'] ?? '';
+
+            return str_contains($text, '确认删除站点 newshop');
+        });
+
+        $this->postJson('/webhook/feishu', $this->messagePayload('确认删除站点 newshop', 'evt-delete-name-confirm'))->assertOk();
+        $this->runPushedDeleteJob();
+
+        $this->assertSame(['woo-bt-new.test'], $this->remover->removed);
+        $this->assertSame([], app(GeneratedStoreSites::class)->all());
+    }
+
+    public function test_delete_by_unknown_site_name_reports_not_found(): void
+    {
+        $this->postJson('/webhook/feishu', $this->messagePayload('切换测试环境', 'evt-delete-ghost-switch'))->assertOk();
+        $this->postJson('/webhook/feishu', $this->messagePayload('删除站点 ghost', 'evt-delete-ghost'))->assertOk();
+
+        $this->assertSame([], $this->remover->removed);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '未找到地址或标识为 ghost'));
+    }
+
+    public function test_delete_by_static_site_name_reports_a_manual_hint(): void
+    {
+        config(['services.store.sites' => [
+            ['name' => 'local', 'label' => '本地站', 'driver' => 'woocommerce', 'url' => 'http://woo-bt.test/', 'ipaddr' => '192.168.161.242'],
+        ]]);
+        config(['environment_setup.test.host' => '192.168.161.242']);
+
+        $this->postJson('/webhook/feishu', $this->messagePayload('切换测试环境', 'evt-delete-static-name-switch'))->assertOk();
+        $this->postJson('/webhook/feishu', $this->messagePayload('删除站点 local', 'evt-delete-static-name'))->assertOk();
+
+        $this->assertSame([], $this->remover->removed);
+        Http::assertSent(fn (Request $request): bool => str_contains((string) ($request['content'] ?? ''), '需人工编辑配置文件删除'));
     }
 
     public function test_delete_refuses_a_site_that_still_has_products(): void

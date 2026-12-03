@@ -155,6 +155,10 @@ class SiteBuildAgent
             return $this->toast('info', '任务已结束');
         }
 
+        if ($run->status === 'provisioning') {
+            return $this->toast('info', '站点正在创建，请等待完成');
+        }
+
         $this->close($run);
 
         return $this->toast('success', '已取消一键建站');
