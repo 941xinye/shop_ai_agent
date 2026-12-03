@@ -1,0 +1,149 @@
+<?php
+
+namespace App\Agent;
+
+use App\Agent\EnvironmentSetup\EnvironmentSetupAgent;
+use App\Agent\EnvironmentSetup\SiteBuildAgent;
+use App\Agent\Integrations\FeishuClient;
+
+/**
+ * 飞书建站助手菜单：统一入口，动作全部复用确定性流程，不经过 LLM。
+ */
+class AssistantMenu
+{
+    public function __construct(
+        private readonly FeishuClient $client,
+        private readonly EnvironmentSetupAgent $environmentSetup,
+        private readonly SiteBuildAgent $siteBuild,
+    ) {}
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function card(): array
+    {
+        return [
+            'config' => ['wide_screen_mode' => true],
+            'header' => [
+                'template' => 'blue',
+                'title' => ['tag' => 'plain_text', 'content' => '建站助手菜单'],
+            ],
+            'elements' => [
+                $this->text("按顺序使用：环境搭建 → 一键建站 → 仿站 / 采集 / 导入。\n也可以直接输入短语，例如「测试环境搭建」。"),
+                [
+                    'tag' => 'action',
+                    'actions' => [
+                        $this->button('测试环境搭建', 'menu_environment_test', 'primary'),
+                        $this->button('正式环境搭建', 'menu_environment_production', 'default'),
+                    ],
+                ],
+                [
+                    'tag' => 'action',
+                    'actions' => [
+                        $this->button('一键建站', 'menu_site_build', 'primary'),
+                        $this->button('一键仿站', 'menu_clone', 'default'),
+                    ],
+                ],
+                [
+                    'tag' => 'action',
+                    'actions' => [
+                        $this->button('一键采集', 'menu_collect', 'default'),
+                        $this->button('一键导入', 'menu_import', 'default'),
+                    ],
+                ],
+                $this->text('一键仿站 / 一键采集 / 一键导入为规划中，需先完成环境搭建与一键建站。'),
+            ],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $value
+     * @return array<string, mixed>|null
+     */
+    public function handleAction(array $value, string $sessionId, string $chatId, string $messageId, string $userId): ?array
+    {
+        $action = (string) ($value['action'] ?? '');
+
+        if (! str_starts_with($action, 'menu_')) {
+            return null;
+        }
+
+        return match ($action) {
+            'menu_environment_test' => $this->startEnvironment('测试环境搭建', $sessionId, $chatId, $messageId, $userId),
+            'menu_environment_production' => $this->startEnvironment('正式环境搭建', $sessionId, $chatId, $messageId, $userId),
+            'menu_site_build' => $this->startSiteBuild($sessionId, $chatId, $messageId, $userId),
+            'menu_clone' => $this->planned('一键仿站', '目标站点地址', $chatId),
+            'menu_collect' => $this->planned('一键采集', '采集范围与目标站点', $chatId),
+            'menu_import' => $this->planned('一键导入', '导入文件与字段映射', $chatId),
+            default => $this->toast('info', '暂不支持该操作'),
+        };
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function startEnvironment(string $phrase, string $sessionId, string $chatId, string $messageId, string $userId): array
+    {
+        if (! $this->environmentSetup->handleText($sessionId, $phrase, $chatId, $messageId, $userId)) {
+            return $this->toast('error', '当前无法启动'.$phrase.'，请稍后重试');
+        }
+
+        return $this->toast('success', '已启动'.$phrase);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function startSiteBuild(string $sessionId, string $chatId, string $messageId, string $userId): array
+    {
+        if (! $this->siteBuild->handleText($sessionId, '一键建站', $chatId, $messageId, $userId)) {
+            return $this->toast('error', '当前无法启动一键建站，请稍后重试');
+        }
+
+        return $this->toast('success', '已启动一键建站');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function planned(string $feature, string $requirement, string $chatId): array
+    {
+        $this->client->sendText($chatId, sprintf(
+            '「%s」正在规划中：请先完成环境搭建与一键建站，并准备%s。功能上线后可直接输入「%s」触发。',
+            $feature,
+            $requirement,
+            $feature,
+        ));
+
+        return $this->toast('info', $feature.'规划中，需先完成环境搭建与一键建站');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function text(string $content): array
+    {
+        return ['tag' => 'div', 'text' => ['tag' => 'lark_md', 'content' => $content]];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function button(string $text, string $action, string $type): array
+    {
+        return [
+            'tag' => 'button',
+            'text' => ['tag' => 'plain_text', 'content' => $text],
+            'type' => $type,
+            'value' => ['action' => $action],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function toast(string $type, string $content): array
+    {
+        return ['toast' => ['type' => $type, 'content' => $content]];
+    }
+}

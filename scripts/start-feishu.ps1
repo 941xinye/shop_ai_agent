@@ -24,11 +24,18 @@ $services = @(
         Err     = 'feishu-listen.err.log'
     },
     [pscustomobject]@{
-        Name    = '队列 worker'
-        Pattern = 'artisan queue:work'
-        Command = 'artisan queue:work'
+        Name    = '默认队列 worker'
+        Pattern = 'artisan queue:work database --queue=default'
+        Command = 'artisan queue:work database --queue=default'
         Out     = 'queue-worker.out.log'
         Err     = 'queue-worker.err.log'
+    },
+    [pscustomobject]@{
+        Name    = '环境搭建长队列 worker'
+        Pattern = 'artisan queue:work environment --queue=environment-setup'
+        Command = 'artisan queue:work environment --queue=environment-setup --timeout=7200'
+        Out     = 'environment-worker.out.log'
+        Err     = 'environment-worker.err.log'
     }
 )
 

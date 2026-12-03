@@ -3,6 +3,13 @@
 namespace App\Providers;
 
 use App\Agent\ContextCompressor;
+use App\Agent\EnvironmentSetup\EnvironmentAdapterRegistry;
+use App\Agent\EnvironmentSetup\EnvironmentPlanFactory;
+use App\Agent\EnvironmentSetup\HyperVBtAdapter;
+use App\Agent\EnvironmentSetup\PlannedEnvironmentExecutor;
+use App\Agent\EnvironmentSetup\ProcessRunner;
+use App\Agent\EnvironmentSetup\SymfonyProcessRunner;
+use App\Agent\EnvironmentSetup\TemplateEnvironmentAdapter;
 use App\Agent\Integrations\CurrentStoreManager;
 use App\Agent\Integrations\StoreRegistry;
 use App\Agent\KnowledgeBase;
@@ -45,6 +52,19 @@ class AppServiceProvider extends ServiceProvider
         // --- Phase 5 + 多站点：StoreRegistry + CurrentStoreManager ---
         $this->app->singleton(StoreRegistry::class);
         $this->app->singleton(CurrentStoreManager::class);
+
+        $this->app->bind(ProcessRunner::class, SymfonyProcessRunner::class);
+        $this->app->singleton(EnvironmentAdapterRegistry::class, function ($app): EnvironmentAdapterRegistry {
+            $plans = $app->make(EnvironmentPlanFactory::class);
+            $executor = $app->make(PlannedEnvironmentExecutor::class);
+
+            return new EnvironmentAdapterRegistry([
+                'hyperv_bt' => $app->make(HyperVBtAdapter::class),
+                'bt' => new TemplateEnvironmentAdapter('bt', $plans, $executor),
+                'cpanel' => new TemplateEnvironmentAdapter('cpanel', $plans, $executor),
+                'windows' => new TemplateEnvironmentAdapter('windows', $plans, $executor),
+            ]);
+        });
 
         // ToolRegistry：通过 CurrentStoreManager 感知当前站点
         $this->app->singleton(ToolRegistry::class, function ($app): ToolRegistry {

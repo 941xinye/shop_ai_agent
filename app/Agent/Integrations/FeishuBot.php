@@ -2,7 +2,10 @@
 
 namespace App\Agent\Integrations;
 
+use App\Agent\AssistantMenu;
 use App\Agent\CustomerServiceAgent;
+use App\Agent\EnvironmentSetup\EnvironmentSetupAgent;
+use App\Agent\EnvironmentSetup\SiteBuildAgent;
 use App\Jobs\FeishuMessageJob;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -26,10 +29,14 @@ class FeishuBot
 • 运费：说「寄到美国 1.5 公斤多少钱？」
 • 售后：退货政策、优惠券，例「电子品类怎么退货？」「WELCOME10 能用吗？」
 • 站点：查看或切换站点，例「有哪些站点？」「切到美国站」
+• 环境搭建：输入「测试环境搭建」或「正式环境搭建」
+• 一键建站：环境搭建完成后输入「一键建站」
+• 建站系列：输入「菜单」查看仿站、采集、导入入口（后三项规划中）
 • 人工客服：投诉、纠纷或需要人工时，说「转人工」
 
 快捷指令：
 /help — 查看帮助
+/menu — 打开建站助手菜单
 /order <订单号> — 直接查订单
 /product <关键词> — 直接搜商品
 /reset — 重置当前会话
@@ -39,6 +46,9 @@ TEXT;
         private readonly FeishuClient $client,
         private readonly CustomerServiceAgent $agent,
         private readonly CurrentStoreManager $stores,
+        private readonly EnvironmentSetupAgent $environmentSetup,
+        private readonly SiteBuildAgent $siteBuild,
+        private readonly AssistantMenu $menu,
     ) {}
 
     /**
@@ -123,7 +133,31 @@ TEXT;
         $chatId = (string) ($message['chat_id'] ?? '');
         $userId = (string) ($event['sender']['sender_id']['open_id'] ?? 'unknown');
 
-        $this->dispatchOrReply(self::sessionId($chatId, $userId), $text, $chatId, $messageId);
+        $sessionId = self::sessionId($chatId, $userId);
+
+        // 菜单优先于各向导，避免处于收集状态的向导把「菜单」当成无效输入。
+        if ($text === '菜单') {
+            $this->client->replyCard($messageId, $this->menu->card());
+
+            return;
+        }
+
+        // 「一键建站」优先进入建站向导，避免正在收集的环境搭建向导把它当成普通输入。
+        if ($text === '一键建站') {
+            if ($this->siteBuild->handleText($sessionId, $text, $chatId, $messageId, $userId)) {
+                return;
+            }
+        }
+
+        if ($this->environmentSetup->handleText($sessionId, $text, $chatId, $messageId, $userId)) {
+            return;
+        }
+
+        if ($this->siteBuild->handleText($sessionId, $text, $chatId, $messageId, $userId)) {
+            return;
+        }
+
+        $this->dispatchOrReply($sessionId, $text, $chatId, $messageId);
     }
 
     /**
@@ -143,7 +177,46 @@ TEXT;
 
             $event = $payload['event'] ?? [];
             $value = $event['action']['value'] ?? [];
-            $query = is_array($value) ? trim((string) ($value['query'] ?? '')) : '';
+            $value = is_array($value) ? $value : [];
+            $action = (string) ($value['action'] ?? '');
+            $userId = (string) ($event['operator']['open_id'] ?? 'unknown');
+
+            if (str_starts_with($action, 'menu_')) {
+                if (! $this->claimEvent($header)) {
+                    return $this->toast('info', '该操作已处理');
+                }
+
+                $chatId = (string) ($event['context']['open_chat_id'] ?? '');
+                $messageId = (string) ($event['context']['open_message_id'] ?? '');
+
+                return $this->menu->handleAction(
+                    $value,
+                    self::sessionId($chatId, $userId),
+                    $chatId,
+                    $messageId,
+                    $userId,
+                ) ?? $this->toast('info', '暂不支持该操作');
+            }
+
+            if (str_starts_with($action, 'environment_')) {
+                if (! $this->claimEvent($header)) {
+                    return $this->toast('info', '该操作已处理');
+                }
+
+                return $this->environmentSetup->handleAction($value, $userId)
+                    ?? $this->toast('info', '暂不支持该操作');
+            }
+
+            if (str_starts_with($action, 'site_build_')) {
+                if (! $this->claimEvent($header)) {
+                    return $this->toast('info', '该操作已处理');
+                }
+
+                return $this->siteBuild->handleAction($value, $userId)
+                    ?? $this->toast('info', '暂不支持该操作');
+            }
+
+            $query = trim((string) ($value['query'] ?? ''));
 
             if ($query === '') {
                 return $this->toast('info', '暂不支持该操作');
@@ -155,7 +228,6 @@ TEXT;
 
             $chatId = (string) ($event['context']['open_chat_id'] ?? '');
             $messageId = (string) ($event['context']['open_message_id'] ?? '');
-            $userId = (string) ($event['operator']['open_id'] ?? 'unknown');
 
             FeishuMessageJob::dispatch(self::sessionId($chatId, $userId), $query, $chatId, $messageId);
 
@@ -190,6 +262,7 @@ TEXT;
 
         return match ($name) {
             'help' => ['name' => 'help'],
+            'menu' => ['name' => 'menu'],
             'reset' => ['name' => 'reset'],
             'order' => ['name' => 'order', 'tool' => 'query_order', 'args' => ['order_id' => $rest]],
             'product' => ['name' => 'product', 'tool' => 'search_product', 'args' => ['keyword' => $rest]],
@@ -213,6 +286,11 @@ TEXT;
         switch ($command['name']) {
             case 'help':
                 $this->client->replyText($messageId, self::HELP_TEXT);
+
+                return;
+
+            case 'menu':
+                $this->client->replyCard($messageId, $this->menu->card());
 
                 return;
 

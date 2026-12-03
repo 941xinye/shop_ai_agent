@@ -1,5 +1,10 @@
 <?php
 
+// 测试环境搭建自动生成的站点配置；正式环境站点请手动写入下方 sites 静态列表。
+$generatedStoreSites = is_file(__DIR__.'/../storage/app/environment-setup/store-sites.php')
+    ? require __DIR__.'/../storage/app/environment-setup/store-sites.php'
+    : [];
+
 return [
 
     /*
@@ -81,7 +86,7 @@ return [
         // 出网代理：直连独立站被重置时启用（如 QuickQ 的本地 HTTP 代理）
         'proxy' => env('STORE_HTTP_PROXY') ?: null,
 
-        'sites' => [
+        'sites' => array_merge([
             // Mock 站点 —— 开发测试用
             [
                 'name' => 'default',
@@ -90,6 +95,19 @@ return [
                 'currency' => 'USD',
             ],
 
+            [
+                'name' => 'local',
+                'label' => '本地站',
+                'driver' => 'woocommerce',
+                'currency' => 'USD',
+                'url' => 'http://woo-bt.test/',
+                'consumer_key' => '',
+                'consumer_secret' => '',
+                'timeout' => 15,
+                'webhook_secret' => '',
+                'ipaddr' => '192.168.161.242',
+                'bt_domain' => 'https://woo-bt.test:33375/d32f3f03',
+            ],
             // Shopify 示例 —— 美国站
             // 鉴权二选一：
             //   a) 2026 起的 Client Credentials 模式（推荐，token 自动刷新）：
@@ -136,7 +154,7 @@ return [
                 'timeout' => (int) env('WOOCOMMERCE_TIMEOUT', 15),
                 'webhook_secret' => env('WOOCOMMERCE_JP_WEBHOOK_SECRET'),
             ],
-        ],
+        ], $generatedStoreSites),
     ],
 
 ];

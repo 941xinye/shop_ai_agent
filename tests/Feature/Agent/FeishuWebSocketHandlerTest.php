@@ -6,6 +6,7 @@ use App\Agent\Integrations\FeishuBot;
 use App\Agent\Integrations\FeishuClient;
 use App\Agent\Integrations\FeishuWebSocketHandler;
 use App\Jobs\FeishuMessageJob;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Queue;
 use InvalidArgumentException;
@@ -15,6 +16,8 @@ use Tests\TestCase;
 
 class FeishuWebSocketHandlerTest extends TestCase
 {
+    use RefreshDatabase;
+
     protected function setUp(): void
     {
         parent::setUp();
