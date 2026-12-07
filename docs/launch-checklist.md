@@ -180,7 +180,8 @@ npm run build
 - [ ] 测试机 SSH 使用 `ENV_TEST_SSH_USER` 登录且 `sudo -n true` 成功（删除脚本依赖免密 sudo）
 - [ ] 已为测试虚拟机创建快照（删除验证后用于恢复）
 - [ ] 记录当前 `services.store.sites` 与 `storage/app/environment-setup/store-sites.php` 内容作为基线
-- [ ] 测试站点无产品数据：`curl -s 'http://woo-bt.test/wp-json/wc/store/v1/products?per_page=1'` 返回 `[]`
+- [ ] 测试站点无产品数据：`curl -s 'http://woo-bt.test/wp-json/wc/store/v1/products?per_page=1'` 返回 `[]`；若固定链接为默认结构导致该路径返回首页 HTML，校验回退路径 `curl -s 'http://woo-bt.test/?rest_route=/wc/store/v1/products&per_page=1'` 返回 `[]` 与响应头 `X-WP-Total: 0`（Agent 会自动回退，无需手工改固定链接）
+- [ ] 出网代理 `STORE_HTTP_PROXY` 未启动时，删除前的商品校验会自动回退直连；仅当全部路径都不可达时才提示「无法确认」
 
 ### 6.2 环境查询与切换
 1. [ ] 新会话发送 `查询当前环境`，预期提示「尚未设置默认建站环境」
