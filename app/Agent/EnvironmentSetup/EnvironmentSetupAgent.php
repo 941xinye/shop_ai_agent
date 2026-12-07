@@ -7,6 +7,7 @@ use App\Jobs\ExecuteEnvironmentSetupJob;
 use App\Jobs\InspectEnvironmentSetupJob;
 use App\Models\EnvironmentSetupRun;
 use App\Models\SiteBuildRun;
+use App\Models\SiteCloneRun;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
@@ -28,6 +29,7 @@ class EnvironmentSetupAgent
     {
         if ($text === '测试环境搭建') {
             $this->cancelCollectingSiteBuilds($sessionId);
+            $this->cancelCollectingSiteClones($sessionId);
             $run = $this->createRun($sessionId, $chatId, $messageId, $userId, 'test', 'hyperv_bt', 'inspecting');
             InspectEnvironmentSetupJob::dispatch($run->uuid);
             $this->client->replyText($messageId, '正在检测现有测试环境；健康时直接复用，不会重建虚拟机。');
@@ -37,6 +39,7 @@ class EnvironmentSetupAgent
 
         if ($text === '正式环境搭建') {
             $this->cancelCollectingSiteBuilds($sessionId);
+            $this->cancelCollectingSiteClones($sessionId);
             $run = $this->createRun($sessionId, $chatId, $messageId, $userId, 'production', 'pending', 'collecting');
             $run->forceFill(['wizard_step' => 'platform'])->save();
             $this->client->replyCard($messageId, $this->cards->platformCard($run));
@@ -247,6 +250,22 @@ class EnvironmentSetupAgent
             ->where('session_id', $sessionId)
             ->where('status', 'collecting')
             ->update(['status' => 'cancelled', 'wizard_step' => null, 'finished_at' => now()]);
+    }
+
+    /**
+     * 环境搭建向导优先，同一会话里未完成的仿站向导不再抢占后续消息。
+     */
+    private function cancelCollectingSiteClones(string $sessionId): void
+    {
+        SiteCloneRun::query()
+            ->where('session_id', $sessionId)
+            ->whereIn('status', ['collecting', 'preflighting', 'awaiting_confirmation'])
+            ->update([
+                'status' => 'cancelled',
+                'wizard_step' => null,
+                'confirmation_expires_at' => null,
+                'finished_at' => now(),
+            ]);
     }
 
     private function createRun(

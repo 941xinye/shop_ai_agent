@@ -6,6 +6,7 @@ use App\Agent\EnvironmentSetup\EnvironmentSetupAgent;
 use App\Agent\EnvironmentSetup\EnvironmentSitesAgent;
 use App\Agent\EnvironmentSetup\SiteBuildAgent;
 use App\Agent\Integrations\FeishuClient;
+use App\Agent\SiteClone\SiteCloneAgent;
 
 /**
  * 飞书建站助手菜单：统一入口，动作全部复用确定性流程，不经过 LLM。
@@ -17,6 +18,7 @@ class AssistantMenu
         private readonly EnvironmentSetupAgent $environmentSetup,
         private readonly SiteBuildAgent $siteBuild,
         private readonly EnvironmentSitesAgent $environmentSites,
+        private readonly SiteCloneAgent $siteClone,
     ) {}
 
     /**
@@ -67,7 +69,7 @@ class AssistantMenu
                         $this->button('一键导入', 'menu_import', 'default'),
                     ],
                 ],
-                $this->text('一键仿站 / 一键采集 / 一键导入为规划中，需先完成环境搭建与一键建站。'),
+                $this->text('一键建站、一键仿站已实现；一键采集与一键导入仍在规划中。仿站只复刻视觉，WooCommerce 功能页保留原生短代码与表单。'),
             ],
         ];
     }
@@ -92,7 +94,7 @@ class AssistantMenu
             'menu_site_environment_current' => $this->environmentSitesCommand('查询当前环境', $sessionId, $chatId, $messageId, $userId),
             'menu_site_environment_sites' => $this->environmentSitesCommand('环境站点列表', $sessionId, $chatId, $messageId, $userId),
             'menu_site_build' => $this->startSiteBuild($sessionId, $chatId, $messageId, $userId),
-            'menu_clone' => $this->planned('一键仿站', '目标站点地址', $chatId),
+            'menu_clone' => $this->startSiteClone($sessionId, $chatId, $messageId, $userId),
             'menu_collect' => $this->planned('一键采集', '采集范围与目标站点', $chatId),
             'menu_import' => $this->planned('一键导入', '导入文件与字段映射', $chatId),
             default => $this->toast('info', '暂不支持该操作'),
@@ -155,6 +157,26 @@ class AssistantMenu
         }
 
         return $this->toast('success', '已启动一键建站');
+    }
+
+    /**
+     * 一键仿站与文本入口共用同一套向导，按钮不绕过环境与站点前置校验。
+     *
+     * @return array<string, mixed>
+     */
+    private function startSiteClone(string $sessionId, string $chatId, string $messageId, string $userId): array
+    {
+        $hasDefaultEnvironment = $this->siteBuild->defaultEnvironment($sessionId) !== null;
+
+        if (! $this->siteClone->handleText($sessionId, SiteCloneAgent::PHRASE, $chatId, $messageId, $userId)) {
+            return $this->toast('error', '当前无法启动一键仿站，请稍后重试');
+        }
+
+        if (! $hasDefaultEnvironment) {
+            return $this->toast('info', '请先切换默认建站环境');
+        }
+
+        return $this->toast('success', '已启动一键仿站，请按提示回复源站地址与目标站点');
     }
 
     /**

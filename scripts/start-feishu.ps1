@@ -36,6 +36,13 @@ $services = @(
         Command = 'artisan queue:work environment --queue=environment-setup --timeout=7200'
         Out     = 'environment-worker.out.log'
         Err     = 'environment-worker.err.log'
+    },
+    [pscustomobject]@{
+        Name    = '仿站长队列 worker'
+        Pattern = 'artisan queue:work site_clone --queue=site-clone'
+        Command = 'artisan queue:work site_clone --queue=site-clone --timeout=3600'
+        Out     = 'site-clone-worker.out.log'
+        Err     = 'site-clone-worker.err.log'
     }
 )
 

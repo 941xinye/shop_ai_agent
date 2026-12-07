@@ -54,6 +54,16 @@ return [
             'after_commit' => false,
         ],
 
+        // 仿站抓取可能持续数十分钟，使用独立连接，retry_after 必须大于 worker 超时。
+        'site_clone' => [
+            'driver' => env('SITE_CLONE_QUEUE_DRIVER', 'database'),
+            'connection' => env('DB_QUEUE_CONNECTION'),
+            'table' => env('DB_QUEUE_TABLE', 'jobs'),
+            'queue' => 'site-clone',
+            'retry_after' => (int) env('SITE_CLONE_QUEUE_RETRY_AFTER', 5400),
+            'after_commit' => false,
+        ],
+
         'beanstalkd' => [
             'driver' => 'beanstalkd',
             'host' => env('BEANSTALKD_QUEUE_HOST', 'localhost'),

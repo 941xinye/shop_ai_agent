@@ -1,0 +1,470 @@
+<?php
+
+namespace App\Agent\SiteClone;
+
+use Spatie\Crawler\Enums\ResourceType;
+use Spatie\Crawler\UrlParsers\LinkUrlParser;
+use Spatie\Robots\RobotsTxt;
+use Throwable;
+
+/**
+ * 预检与抓取：预检只读取首页、导航链接和有限探测；抓取严格按确认后的采样计划执行。
+ */
+class SiteCloneCrawler
+{
+    public function __construct(
+        private readonly SafeUrlFetcher $fetcher,
+        private readonly PageTypeDetector $detector,
+    ) {}
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function preflight(string $sourceUrl): array
+    {
+        $homeUrl = $this->fetcher->normalizeUrl($sourceUrl);
+        $warnings = [];
+        $maxHtml = (int) config('site_clone.crawl.max_html_bytes', 2 * 1024 * 1024);
+        $robots = $this->robotsFor($homeUrl);
+
+        if (! $this->robotsAllows($homeUrl, $robots)) {
+            throw new SiteCloneException('robots.txt 不允许抓取首页', 'robots_disallowed');
+        }
+
+        $home = $this->fetcher->fetch($homeUrl, $maxHtml);
+
+        if (! $home->isSuccessful()) {
+            throw new SiteCloneException('首页返回 HTTP '.$home->status, 'home_unreachable');
+        }
+
+        $homeDetection = $this->detector->detect($home->finalUrl, $home->body);
+        $candidates = [[
+            'url' => $home->finalUrl,
+            'type' => 'home',
+            'confidence' => max(0.9, $homeDetection['confidence']),
+            'reason' => '首页',
+        ]];
+        $seen = [$this->candidateKey($home->finalUrl) => true];
+
+        $links = $this->extractUrls($home->body, $home->finalUrl, ResourceType::Link);
+        $sameHost = [];
+        $organization = (string) (parse_url($home->finalUrl, PHP_URL_HOST) ?? '');
+
+        foreach ($links as $link) {
+            $url = $this->stripFragment($link);
+            $host = strtolower((string) (parse_url($url, PHP_URL_HOST) ?? ''));
+
+            if ($host === '' || $host !== strtolower($organization) || ! $this->isCrawlablePath($url)) {
+                continue;
+            }
+
+            $key = $this->candidateKey($url);
+
+            if (isset($seen[$key])) {
+                continue;
+            }
+
+            $seen[$key] = true;
+            $guess = $this->detector->guessFromUrl($url);
+
+            if ($guess === null) {
+                continue;
+            }
+
+            $sameHost[] = ['url' => $url, 'type' => $guess, 'confidence' => 0.55, 'reason' => '导航链接'];
+        }
+
+        // 对候选做有限探测，优先补齐不同类型的页面。
+        $probeBudget = min(10, (int) config('site_clone.crawl.max_pages', 20));
+        $probeOrder = $this->probeOrder($sameHost);
+        $probed = 0;
+
+        foreach ($probeOrder as $candidate) {
+            if ($probed >= $probeBudget) {
+                break;
+            }
+
+            if (! $this->robotsAllows($candidate['url'], $robots)) {
+                continue;
+            }
+
+            $probed++;
+
+            try {
+                $page = $this->fetcher->fetch($candidate['url'], $maxHtml);
+            } catch (Throwable $e) {
+                $warnings[] = '探测跳过 '.$candidate['url'].'：'.$e->getMessage();
+
+                continue;
+            }
+
+            if (! $page->isSuccessful() || ! $page->isHtml()) {
+                continue;
+            }
+
+            $detection = $this->detector->detect($page->finalUrl, $page->body);
+            $candidates[] = [
+                'url' => $page->finalUrl,
+                'type' => $detection['type'],
+                'confidence' => $detection['confidence'],
+                'reason' => $detection['reason'],
+            ];
+        }
+
+        foreach ($sameHost as $candidate) {
+            $candidates[] = $candidate;
+        }
+
+        $candidates = $this->deduplicate($candidates);
+        $plan = $this->detector->buildSamplePlan($candidates, (int) config('site_clone.crawl.max_pages', 20));
+
+        if (! $this->planContainsType($plan, 'home')) {
+            array_unshift($plan, ['url' => $home->finalUrl, 'type' => 'home', 'confidence' => 0.9, 'reason' => '首页']);
+            $plan = array_slice($plan, 0, (int) config('site_clone.crawl.max_pages', 20));
+        }
+
+        return [
+            'source_url' => $home->finalUrl,
+            'home' => [
+                'title' => $homeDetection['title'],
+                'is_woocommerce' => $homeDetection['is_woocommerce'],
+                'type' => $homeDetection['type'],
+                'confidence' => $homeDetection['confidence'],
+                'reason' => $homeDetection['reason'],
+            ],
+            'candidates' => $candidates,
+            'plan' => $plan,
+            'warnings' => $warnings,
+            'limits' => [
+                'max_pages' => (int) config('site_clone.crawl.max_pages', 20),
+                'max_depth' => (int) config('site_clone.crawl.max_depth', 2),
+                'max_total_bytes' => (int) config('site_clone.crawl.max_total_bytes', 100 * 1024 * 1024),
+            ],
+        ];
+    }
+
+    /**
+     * 按采样计划抓取页面与公开样式、图片资源。
+     *
+     * @param  array<int, array{url: string, type: string, confidence?: float, reason?: string}>  $plan
+     * @return array<string, mixed>
+     */
+    public function crawl(array $plan, string $workDir, string $sourceUrl): array
+    {
+        $this->ensureDirectory($workDir.'/pages');
+        $this->ensureDirectory($workDir.'/assets/css');
+        $this->ensureDirectory($workDir.'/assets/images');
+
+        $robots = $this->robotsFor($sourceUrl);
+        $maxHtml = (int) config('site_clone.crawl.max_html_bytes', 2 * 1024 * 1024);
+        $maxAsset = (int) config('site_clone.crawl.max_asset_bytes', 5 * 1024 * 1024);
+        $maxBytes = (int) config('site_clone.crawl.max_total_bytes', 100 * 1024 * 1024);
+        $maxPages = (int) config('site_clone.crawl.max_pages', 20);
+        $totalBytes = 0;
+        $warnings = [];
+        $pages = [];
+        $cssUrls = [];
+        $imageUrls = [];
+
+        foreach (array_slice($plan, 0, $maxPages) as $index => $item) {
+            $url = $this->fetcher->normalizeUrl((string) ($item['url'] ?? ''));
+
+            if (! $this->robotsAllows($url, $robots)) {
+                $warnings[] = 'robots.txt 禁止抓取：'.$url;
+
+                continue;
+            }
+
+            if ($totalBytes >= $maxBytes) {
+                $warnings[] = '已达到总下载限额，剩余页面跳过';
+                break;
+            }
+
+            try {
+                $page = $this->fetcher->fetch($url, $maxHtml);
+            } catch (Throwable $e) {
+                $warnings[] = '页面抓取失败 '.$url.'：'.$e->getMessage();
+
+                continue;
+            }
+
+            if (! $page->isSuccessful() || ! $page->isHtml()) {
+                $warnings[] = '页面无有效 HTML：'.$url;
+                continue;
+            }
+
+            $totalBytes += $page->bytes;
+            $file = sprintf('pages/%02d-%s.html', $index + 1, $this->safeName((string) ($item['type'] ?? 'unknown')));
+            file_put_contents($workDir.'/'.$file, $page->body);
+
+            $detection = $this->detector->detect($page->finalUrl, $page->body);
+            $pages[] = [
+                'url' => $page->finalUrl,
+                'type' => (string) ($item['type'] ?? $detection['type']),
+                'detected_type' => $detection['type'],
+                'confidence' => $detection['confidence'],
+                'reason' => $detection['reason'],
+                'title' => $detection['title'] !== '' ? $detection['title'] : (string) ($item['reason'] ?? ''),
+                'file' => $file,
+                'bytes' => $page->bytes,
+            ];
+
+            foreach ($this->extractUrls($page->body, $page->finalUrl, ResourceType::Stylesheet) as $cssUrl) {
+                if ($this->isCrawlableAsset($cssUrl)) {
+                    $cssUrls[$this->stripFragment($cssUrl)] = true;
+                }
+            }
+
+            foreach ($this->extractUrls($page->body, $page->finalUrl, ResourceType::Image) as $imageUrl) {
+                if ($this->isCrawlableAsset($imageUrl)) {
+                    $imageUrls[$this->stripFragment($imageUrl)] = true;
+                }
+            }
+
+            foreach ($this->extractUrls($page->body, $page->finalUrl, ResourceType::OpenGraphImage) as $imageUrl) {
+                if ($this->isCrawlableAsset($imageUrl)) {
+                    $imageUrls[$this->stripFragment($imageUrl)] = true;
+                }
+            }
+        }
+
+        $css = [];
+
+        foreach (array_slice(array_keys($cssUrls), 0, 10) as $cssUrl) {
+            if ($totalBytes >= $maxBytes) {
+                break;
+            }
+
+            try {
+                $resource = $this->fetcher->fetch($cssUrl, $maxAsset);
+            } catch (Throwable $e) {
+                $warnings[] = '样式抓取失败 '.$cssUrl.'：'.$e->getMessage();
+
+                continue;
+            }
+
+            if (! $resource->isSuccessful() || ! $resource->isCss()) {
+                continue;
+            }
+
+            $totalBytes += $resource->bytes;
+            $file = 'assets/css/'.sha1($cssUrl).'.css';
+            file_put_contents($workDir.'/'.$file, $resource->body);
+            $css[] = ['url' => $cssUrl, 'file' => $file, 'bytes' => $resource->bytes];
+        }
+
+        $images = [];
+
+        foreach (array_slice(array_keys($imageUrls), 0, 12) as $imageUrl) {
+            if ($totalBytes >= $maxBytes) {
+                break;
+            }
+
+            try {
+                $resource = $this->fetcher->fetch($imageUrl, $maxAsset);
+            } catch (Throwable $e) {
+                $warnings[] = '图片抓取失败 '.$imageUrl.'：'.$e->getMessage();
+
+                continue;
+            }
+
+            if (! $resource->isSuccessful() || ! str_starts_with($resource->contentType, 'image/')) {
+                continue;
+            }
+
+            $totalBytes += $resource->bytes;
+            $extension = $this->imageExtension($imageUrl, $resource->contentType);
+            $file = 'assets/images/'.sha1($imageUrl).'.'.$extension;
+            file_put_contents($workDir.'/'.$file, $resource->body);
+            $images[] = ['url' => $imageUrl, 'file' => $file, 'bytes' => $resource->bytes];
+        }
+
+        return [
+            'pages' => $pages,
+            'css' => $css,
+            'images' => $images,
+            'warnings' => $warnings,
+            'bytes' => $totalBytes,
+        ];
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function extractUrls(string $html, string $baseUrl, ResourceType $type): array
+    {
+        try {
+            $urls = (new LinkUrlParser(true, [$type]))->extractUrls($html, $baseUrl);
+        } catch (Throwable) {
+            return [];
+        }
+
+        $result = [];
+
+        foreach ($urls as $extracted) {
+            if ($extracted->isMalformed()) {
+                continue;
+            }
+
+            $result[] = $extracted->url;
+        }
+
+        return $result;
+    }
+
+    private function robotsFor(string $url): string
+    {
+        $parts = parse_url($url);
+
+        if ($parts === false || ! isset($parts['host'])) {
+            return '';
+        }
+
+        $scheme = (string) ($parts['scheme'] ?? 'https');
+        $origin = $scheme.'://'.$parts['host'].(isset($parts['port']) ? ':'.$parts['port'] : '');
+
+        try {
+            $resource = $this->fetcher->fetch($origin.'/robots.txt', 256 * 1024);
+        } catch (Throwable) {
+            return '';
+        }
+
+        if (! $resource->isSuccessful()) {
+            return '';
+        }
+
+        return $resource->body;
+    }
+
+    private function robotsAllows(string $url, string $robots): bool
+    {
+        if (trim($robots) === '') {
+            return true;
+        }
+
+        try {
+            return (new RobotsTxt($robots))->allows($url, '*');
+        } catch (Throwable) {
+            return true;
+        }
+    }
+
+    /**
+     * @param  array<int, array{url: string, type: string, confidence: float, reason: string}>  $candidates
+     * @return array<int, array{url: string, type: string, confidence: float, reason: string}>
+     */
+    private function probeOrder(array $candidates): array
+    {
+        $order = ['shop' => 0, 'product' => 1, 'category' => 2, 'cart' => 3, 'checkout' => 4, 'account' => 5, 'search' => 6, 'content' => 7];
+
+        usort($candidates, static function (array $a, array $b) use ($order): int {
+            return ($order[$a['type']] ?? 9) <=> ($order[$b['type']] ?? 9);
+        });
+
+        return $candidates;
+    }
+
+    /**
+     * @param  array<int, array{url: string, type: string, confidence?: float, reason?: string}>  $candidates
+     * @return array<int, array{url: string, type: string, confidence?: float, reason?: string}>
+     */
+    private function deduplicate(array $candidates): array
+    {
+        $result = [];
+        $seen = [];
+
+        foreach ($candidates as $candidate) {
+            $key = $this->candidateKey($candidate['url']);
+
+            if (isset($seen[$key])) {
+                continue;
+            }
+
+            $seen[$key] = true;
+            $result[] = $candidate;
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param  array<int, array{url: string, type: string}>  $plan
+     */
+    private function planContainsType(array $plan, string $type): bool
+    {
+        foreach ($plan as $item) {
+            if (($item['type'] ?? '') === $type) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function candidateKey(string $url): string
+    {
+        $parts = parse_url($url);
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        $path = rtrim((string) ($parts['path'] ?? '/'), '/');
+
+        return $host.($path === '' ? '/' : $path).(isset($parts['query']) ? '?'.$parts['query'] : '');
+    }
+
+    private function stripFragment(string $url): string
+    {
+        return explode('#', $url, 2)[0];
+    }
+
+    private function isCrawlablePath(string $url): bool
+    {
+        $parts = parse_url($url);
+        $path = strtolower((string) ($parts['path'] ?? '/'));
+        $query = strtolower((string) ($parts['query'] ?? ''));
+
+        if (preg_match('/\.(?:jpe?g|png|gif|webp|svg|ico|pdf|zip|rar|7z|mp4|mp3|css|js|woff2?|ttf|otf|eot|xml|json|txt)$/i', $path) === 1) {
+            return false;
+        }
+
+        foreach (['/wp-admin', '/wp-login', '/wp-json', '/feed', '/xmlrpc.php', 'logout', 'add-to-cart=', 'remove_item', 'wc-ajax', '?replytocom='] as $skip) {
+            if (str_contains($path, $skip) || str_contains($query, $skip)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function isCrawlableAsset(string $url): bool
+    {
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+
+        return in_array($scheme, ['http', 'https'], true);
+    }
+
+    private function safeName(string $name): string
+    {
+        return preg_replace('/[^a-z0-9_-]+/i', '-', strtolower($name)) ?: 'page';
+    }
+
+    private function imageExtension(string $url, string $contentType): string
+    {
+        $allowed = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/gif' => 'gif', 'image/webp' => 'webp', 'image/svg+xml' => 'svg'];
+        $type = strtolower(trim(explode(';', $contentType)[0]));
+
+        if (isset($allowed[$type])) {
+            return $allowed[$type];
+        }
+
+        $path = strtolower((string) parse_url($url, PHP_URL_PATH));
+        $extension = pathinfo($path, PATHINFO_EXTENSION);
+
+        return in_array($extension, ['jpg', 'jpeg', 'png', 'gif', 'webp'], true) ? $extension : 'jpg';
+    }
+
+    private function ensureDirectory(string $dir): void
+    {
+        if (! is_dir($dir) && ! mkdir($dir, 0775, true) && ! is_dir($dir)) {
+            throw new SiteCloneException('无法创建仿站工作目录', 'write_failed');
+        }
+    }
+}

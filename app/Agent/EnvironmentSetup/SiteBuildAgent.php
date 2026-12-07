@@ -6,6 +6,7 @@ use App\Agent\Integrations\FeishuClient;
 use App\Jobs\VerifySiteBuildJob;
 use App\Models\EnvironmentSetupRun;
 use App\Models\SiteBuildRun;
+use App\Models\SiteCloneRun;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Throwable;
@@ -40,6 +41,7 @@ class SiteBuildAgent
             // 默认环境按会话永久缓存，只有显式切换才覆盖，不随单次建站任务结束而清除。
             Cache::forever($this->environmentCacheKey($sessionId), $switchedEnvironment);
             $this->cancelCollecting($sessionId);
+            $this->cancelCollectingSiteClones($sessionId);
 
             $label = $switchedEnvironment === 'test' ? '测试环境' : '正式环境';
             $this->client->replyText($messageId, "已切换默认建站环境：{$label}。后续一键建站将持续使用该环境，直到下次切换。");
@@ -64,6 +66,7 @@ class SiteBuildAgent
 
             $this->cancelCollecting($sessionId);
             $this->cancelCollectingEnvironmentSetups($sessionId);
+            $this->cancelCollectingSiteClones($sessionId);
 
             $run = SiteBuildRun::create([
                 'uuid' => (string) Str::uuid(),
@@ -224,6 +227,22 @@ class SiteBuildAgent
                 'status' => 'cancelled',
                 'wizard_step' => null,
                 'confirmation_token_hash' => null,
+                'confirmation_expires_at' => null,
+                'finished_at' => now(),
+            ]);
+    }
+
+    /**
+     * 建站向导启动或切换环境时，同会话中尚未进入队列的仿站向导不再抢占后续消息。
+     */
+    private function cancelCollectingSiteClones(string $sessionId): void
+    {
+        SiteCloneRun::query()
+            ->where('session_id', $sessionId)
+            ->whereIn('status', ['collecting', 'preflighting', 'awaiting_confirmation'])
+            ->update([
+                'status' => 'cancelled',
+                'wizard_step' => null,
                 'confirmation_expires_at' => null,
                 'finished_at' => now(),
             ]);

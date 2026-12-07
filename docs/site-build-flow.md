@@ -33,11 +33,11 @@ flowchart LR
 | 默认建站环境 | 切换测试环境 / 切换正式环境 | `切换测试环境` / `切换正式环境` | 已实现 |
 | 环境站点管理 | 查询当前环境 / 环境站点列表 | `查询当前环境`、`环境站点列表`、`删除站点 <访问地址或站点标识>` | 已实现（删除仅测试环境） |
 | 一键建站 | 一键建站 | `一键建站` | 已实现 |
-| 一键仿站 | 一键仿站 | `一键仿站` | 规划中 |
+| 一键仿站 | 一键仿站 | `一键仿站`、`取消仿站` | 已实现 |
 | 一键采集 | 一键采集 | `一键采集` | 规划中 |
 | 一键导入 | 一键导入 | `一键导入` | 规划中 |
 
-规划中的功能目前返回确定性提示：需先完成环境搭建与一键建站，并给出所需材料（目标站点地址、采集范围、导入文件与字段映射）。
+规划中的一键采集与一键导入目前返回确定性提示：需先完成环境搭建与一键建站，并给出所需材料（采集范围、导入文件与字段映射）。
 
 ## 3. 环境搭建
 
@@ -118,23 +118,88 @@ flowchart LR
 3. 设置成功后，未显式选择模板站的一键建站使用该站点；建站时显式选择的模板站优先于默认模板站；
 4. 模板站标记优先于配置模板（`ENV_TEST_SITE_TEMPLATE_PATH` / `ENV_TEST_SITE_TEMPLATE_DOMAIN`）；标记指向的站点被删除时同步清除标记，下次建站回退到配置模板或从头创建。
 
+### 4.3 一键仿站
+
+一键仿站抓取已获授权的电商站，生成可导入 WordPress 的 **WooCommerce classic 主题 + WXR 内容包**。只复刻视觉，不复制功能逻辑。
+
+1. 前置条件：已切换默认建站环境，且 `EnvironmentSiteCatalog` 能列出该环境的站点；不满足时只提示，不创建任务。
+2. 输入 `一键仿站` 后进入 `collecting`，提示回复 `源站地址 目标站点标识`：
+   - 源站地址统一补全 `https://`，只允许 http/https 与 80/443，拒绝 UserInfo、控制字符与异常协议；
+   - 目标站点可从当前环境站点标识中选择；源站不能是目标站点本身；`取消仿站` 可退出收集。
+3. 信息齐全后进入 `preflighting`，`PreflightSiteCloneJob` 读取首页、导航链接并做有限探测，识别页面类型与采样计划（首页 1、Shop 1、单产品 3、分类 2、Cart/Checkout/My Account/搜索各 1、内容页最多 6），写入 `plan_hash` 与 10 分钟确认有效期。
+4. 发起人点击「确认并开始抓取」后，确认需同时满足：发起人本人、状态为 `awaiting_confirmation`、`plan_hash` 一致、未过期；随后原子切到 `queued` 且只能消费一次。
+5. `CrawlSiteCloneJob` 按计划抓取页面、公开 CSS 与图片；`PackageSiteCloneJob` 提取设计令牌、生成主题与内容包，成功后写入 24 小时有效的私有 ZIP 与签名下载链接。
+6. 失败可从卡片「重新预检」重试，必须重新预检并再次确认；`queued/crawling/packaging` 开始后不允许取消。
+
+**仿站范围与边界**
+
+| 页面 | 实现 |
+|---|---|
+| 首页 | `front-page.php` + `[products]` / `[product_categories]` 短代码 |
+| Shop / 分类归档 | `woocommerce/archive-product.php` + `content-product.php`，排序、分页、循环、筛选侧边栏原生 |
+| 单产品 | `woocommerce/content-single-product.php`，图库、变体、数量、加购、Tabs、相关产品 hooks 全部保留 |
+| Cart / Checkout / My Account | 页面保留 `[woocommerce_cart]`、`[woocommerce_checkout]`、`[woocommerce_my_account]`，主题只提供 CSS，不覆盖 PHP 模板 |
+| 搜索 | `search.php` + `searchform.php`，无结果状态、搜索标题、分页 |
+| 内容页 | WXR 导入关于、联系、FAQ、配送、退换、隐私、条款等静态正文 |
+
+- 只覆盖 `archive-product.php`、`content-product.php`、`content-single-product.php` 三个 WooCommerce 模板，并带 `@version 9.4.0` 注释。
+- 不 dequeue WooCommerce 核心脚本，保留商品循环、单产品摘要、Tabs、相关产品、购物车、结账、账户导航 hooks。
+- 同时生成 classic 与 Cart/Checkout Blocks 选择器（`.woocommerce-*` 与 `.wc-block-*`），不覆盖 block 模板。
+- 支付方式、条款勾选、优惠券、表单校验与 nonce 全部由 WooCommerce 原生输出。
+- WXR 只导入内容页、商品分类和可选 8 个示例商品；不导入订单、用户、评论、优惠券与附件。
+
+**抓取安全**
+
+- `SafeUrlFetcher` 是唯一网络出口：逐跳重定向、每跳重新校验、最多 5 跳。
+- 解析全部 A/AAAA 记录，任一地址属于回环、私网、链路本地、保留、组播或 IPv4-mapped 私网即拒绝；覆盖 6to4 内嵌 IPv4。
+- 将连接固定到已校验 IP（`CURLOPT_RESOLVE`），保留 Host 与 TLS SNI，防止 DNS 重绑定。
+- 不使用 Cookie、HTTP Auth、源站凭证；遵守 robots.txt；流式读取并同时校验声明长度与实际字节。
+- 抓取内容经 `CloneSanitizer` 清理脚本、事件属性、危险协议、表单与 SVG，再进入 WXR。
+
+**交付包**
+
+```text
+site-clone-{uuid}/
+├── theme/{theme-slug}.zip   # 可上传安装的 WooCommerce 主题
+├── content.xml              # WXR 1.2：内容页、商品分类、示例商品
+├── manifest.json            # 页面、令牌、资源、文件 SHA-256
+├── report.json              # 识别置信度、推断项、模板覆盖、兼容与风险
+└── IMPORT.txt               # 安装顺序、页面绑定、筛选/支付配置
+```
+
+**状态流转**
+
+```text
+collecting → preflighting → awaiting_confirmation → queued → crawling → packaging → succeeded
+     └────────────┴──────────────────┴───────────────┴──────────┴──────────→ failed
+     └────────────┴──────────────────┴───────────────→ cancelled
+```
+
+- 每个 Job 按 UUID 读取并检查唯一前置状态，使用条件更新原子迁移；`tries=1`，迟到 Job 不能复活已取消或已完成任务。
+- 抓取 Job 超时 1800 秒，打包 300 秒，预检 300 秒；使用独立 `site-clone` 队列与 worker。
+- 飞书通知失败只记录日志，以数据库状态与产物为准。
+
 ## 5. 数据与队列
 
 | 对象 | 说明 |
 |---|---|
 | `environment_setup_runs` | 环境搭建状态机、计划、确认令牌、加密凭证 |
 | `site_build_runs` | 一键建站独立状态机 |
+| `site_clone_runs` | 一键仿站独立状态机、采样计划、确认哈希、产物路径 |
 | 缓存 `site_build_default_environment:{session_id}` | 当前会话持续使用的默认建站环境，仅由显式切换覆盖 |
 | `environment-setup` 队列 | 环境检测、环境执行、建站环境校验、站点创建、站点删除，`retry_after` 7500 秒 |
+| `site-clone` 队列 | 仿站预检、抓取与打包，`retry_after` 5400 秒 |
 | `default` 队列 | 飞书普通消息与客服 Agent |
 
-启动脚本 `scripts/start-feishu.ps1` 会分别拉起默认队列与环境搭建长队列 worker。
+启动脚本 `scripts/start-feishu.ps1` 会分别拉起默认队列、环境搭建长队列与仿站长队列 worker。
 
 ## 6. 状态流转
 
 环境搭建：`inspecting → succeeded | awaiting_confirmation → queued → running → succeeded | failed`，任意未执行状态可 `cancelled`。
 
 一键建站：`verifying → collecting（收集域名、站点标识、展示名与模板站）→ provisioning（队列创建服务器站点并写配置）→ succeeded`；正式环境当前为 `verifying → succeeded`（仅输出建议配置）。失败为 `failed`，可重试；未设置默认环境时不启动状态机。
+
+一键仿站：`collecting → preflighting → awaiting_confirmation → queued → crawling → packaging → succeeded`；`collecting/preflighting/awaiting_confirmation` 可取消，失败后可重新预检，迟到 Job 不能复活终态任务。
 
 ## 7. 依赖与失败处理
 
@@ -160,13 +225,18 @@ flowchart LR
 | 同地址存在手工静态配置 | 删除结果提示该配置需人工移除 |
 | 删除正式环境站点 | 提示需在服务器面板人工删除，不自动移除配置 |
 | 同会话重复触发另一套向导 | 新向导启动时取消同会话仍在收集的旧向导 |
+| 仿站未切换默认环境或环境无站点 | 只提示，不创建仿站任务 |
+| 仿站源站地址非法或等于目标站点 | 拒绝并提示重新输入 |
+| 仿站确认过期、哈希不一致或非发起人 | 拒绝确认，计划不执行 |
+| 仿站抓取失败或无可用页面 | 任务失败，可重新预检；不生成半成品下载 |
+| 仿站产物超过 24 小时 | 下载链接失效，调度任务清理 ZIP 与工作目录 |
 | 凭证过期 | 自动清理并提示重新发起 |
 | 执行计划生成失败 | 任务置为失败并清除凭证，可重新发起 |
 | 飞书通知失败 | 以数据库状态为准，不回滚服务器执行结果 |
 
 ## 8. 后续规划
 
-一键仿站、一键采集、一键导入将沿用相同模式：
+一键采集、一键导入将沿用一键仿站相同模式：
 
 - 独立 run 表与独立队列，固定状态机；
 - 先做目标站点连通性、权限与数据量校验；
@@ -189,3 +259,5 @@ flowchart LR
 - `查询当前环境` 返回切换后的默认环境，`环境站点列表` 只列出当前环境的站点。
 - 删除站点前必须确认无产品数据并二次确认；确认后由队列任务执行，不阻塞飞书回调线程；服务器删除失败时不改动站点配置。
 - 测试环境删除脚本通过 `sudo -n` 提权，SSH 账号需具备免密 sudo 或直接使用 root；MySQL 操作使用站点 `wp-config.php` 中的数据库账号，不要求 MySQL root 免密。
+- 一键仿站生成的主题只覆盖 3 个 WooCommerce 模板；Cart/Checkout/My Account 保留原生短代码与表单；交付包含 `content.xml`、`manifest.json`、`report.json`、`IMPORT.txt`。
+- 仿站下载链接必须为短期 HTTPS 签名链接，过期返回 410，产物由 `site-clone:prune` 定时清理。

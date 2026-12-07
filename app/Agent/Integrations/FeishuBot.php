@@ -7,6 +7,7 @@ use App\Agent\CustomerServiceAgent;
 use App\Agent\EnvironmentSetup\EnvironmentSetupAgent;
 use App\Agent\EnvironmentSetup\EnvironmentSitesAgent;
 use App\Agent\EnvironmentSetup\SiteBuildAgent;
+use App\Agent\SiteClone\SiteCloneAgent;
 use App\Jobs\FeishuMessageJob;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -34,7 +35,8 @@ class FeishuBot
 • 建站环境：输入「切换测试环境」或「切换正式环境」，选择会持续保留
 • 环境站点：输入「查询当前环境」「环境站点列表」，删除请输入「删除站点 <访问地址或站点标识>」
 • 一键建站：切换默认建站环境并确认环境就绪后，输入「一键建站」创建新站点
-• 建站系列：输入「菜单」查看仿站、采集、导入入口（后三项规划中）
+• 一键仿站：输入「一键仿站」，按提示回复源站地址与目标站点；只仿视觉，保留 WooCommerce 功能页原生逻辑
+• 建站系列：输入「菜单」查看采集、导入入口（后两项规划中）
 • 人工客服：投诉、纠纷或需要人工时，说「转人工」
 
 快捷指令：
@@ -52,6 +54,7 @@ TEXT;
         private readonly EnvironmentSetupAgent $environmentSetup,
         private readonly SiteBuildAgent $siteBuild,
         private readonly EnvironmentSitesAgent $environmentSites,
+        private readonly SiteCloneAgent $siteClone,
         private readonly AssistantMenu $menu,
     ) {}
 
@@ -146,11 +149,16 @@ TEXT;
             return;
         }
 
-        // 建站入口、环境切换、模板站设置与环境站点管理优先于其他向导，避免进行中的向导把这些确定性指令当成普通输入。
+        // 建站入口、环境切换、模板站设置、环境站点管理与仿站入口优先于其他向导，避免进行中的向导把这些确定性指令当成普通输入。
         if (in_array($text, ['一键建站', '切换测试环境', '切换正式环境'], true) || str_starts_with($text, '设置模板站')) {
             if ($this->siteBuild->handleText($sessionId, $text, $chatId, $messageId, $userId)) {
                 return;
             }
+        }
+
+        if (in_array($text, [SiteCloneAgent::PHRASE, SiteCloneAgent::CANCEL_PHRASE], true)
+            && $this->siteClone->handleText($sessionId, $text, $chatId, $messageId, $userId)) {
+            return;
         }
 
         if ($this->isEnvironmentSitesCommand($text)
@@ -163,6 +171,10 @@ TEXT;
         }
 
         if ($this->siteBuild->handleText($sessionId, $text, $chatId, $messageId, $userId)) {
+            return;
+        }
+
+        if ($this->siteClone->handleText($sessionId, $text, $chatId, $messageId, $userId)) {
             return;
         }
 
@@ -222,6 +234,15 @@ TEXT;
                 }
 
                 return $this->siteBuild->handleAction($value, $userId)
+                    ?? $this->toast('info', '暂不支持该操作');
+            }
+
+            if (str_starts_with($action, 'site_clone_')) {
+                if (! $this->claimEvent($header)) {
+                    return $this->toast('info', '该操作已处理');
+                }
+
+                return $this->siteClone->handleAction($value, $userId)
                     ?? $this->toast('info', '暂不支持该操作');
             }
 

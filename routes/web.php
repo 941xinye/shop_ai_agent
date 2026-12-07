@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AgentChatController;
 use App\Http\Controllers\EnvironmentCredentialController;
+use App\Http\Controllers\SiteCloneDownloadController;
 use App\Http\Controllers\Webhook\FeishuWebhookController;
 use App\Http\Middleware\RequireHttps;
 use Illuminate\Support\Facades\Route;
@@ -23,3 +24,7 @@ Route::get('/environment-setup/credentials/{run:uuid}', [EnvironmentCredentialCo
     ->middleware([RequireHttps::class, 'signed', 'throttle:10,1'])->name('environment-setup.credentials.show');
 Route::post('/environment-setup/credentials/{run:uuid}', [EnvironmentCredentialController::class, 'store'])
     ->middleware([RequireHttps::class, 'signed', 'throttle:5,1'])->name('environment-setup.credentials.store');
+
+// 仿站产物只允许通过短期签名、HTTPS 链接从私有目录下载。
+Route::get('/site-clone/download/{run:uuid}', SiteCloneDownloadController::class)
+    ->middleware([RequireHttps::class, 'signed', 'throttle:10,1'])->name('site-clone.download');
