@@ -35,6 +35,28 @@
 - 不追求每个角色一个飞书机器人；角色隔离通过会话、工具集和工作区实现。
 - 不把外部平台凭证写入模型上下文、聊天记录或日志。
 
+### 1.4 对标项目结论
+
+参考仓库：[AI-Cross-Border-Ecommerce-Agent-Toolkit](https://github.com/heqiangdiao-wq/AI-Cross-Border-Ecommerce-Agent-Toolkit)（MIT，7 个基于运营 SOP 的 Agent 模块）。
+
+值得吸收的 6 个做法：
+
+| 做法 | 说明 | 本项目如何落地 |
+|---|---|---|
+| 七 Agent 闭环 | 01 市场 → 02 策略 → 03 Listing → 04 图片 → 05 视频 → 06 广告 / 07 评论 → 回流 03/04 | 保留 lead / voc / geo / reddit / tiktok，新增 market / strategy / image / ads，按阶段上线 |
+| 确定性计算 | 指标由脚本算，模型只解读，能算的别让模型猜 | 用 PHP Metrics 服务实现，不引入 Python 运行时 |
+| 输入/输出契约 | 缺字段返回 `[INPUT_MISSING]`，不猜参数；模块间用 Product Brief 通信 | 新增 Product Brief 契约与校验器 |
+| 合规守卫 | 绝对化、未授权品牌、参数虚标、促销词入标题等硬拦截 | 新增 ComplianceGuard，文本与图片/视频共用同一套规则 |
+| 可验证交付 | 每个模块一份自检清单，未打满不发布 | 自检清单作为产物和发布闸门 |
+| 平台规范与案例 | 平台字数/字段硬指标 + 真实案例 + 预期结果 | 平台规范做成配置，案例做成回归样本 |
+
+不直接照搬：
+
+- 该仓库是 Prompt / 方法论仓库，不是运行时系统；本项目仍用 Laravel 任务总线承载执行。
+- 它的一等平台是 Shopee 巴西 / Mercado Livre；本项目一期只做 WooCommerce，其他平台后续按配置扩展。
+- 它的脚本是 Python；本项目用 PHP 实现同等确定性计算，避免引入第二套运行时。
+- 原始 SOP 含刷单、刷评、恶意举报、参数虚标等违规做法；只吸收合规路径，不实现灰产动作。
+
 ## 2. 总体架构
 
 ```mermaid
@@ -62,6 +84,8 @@ flowchart TB
     TT -.进度/审批.-> FB
 ```
 
+图中只画一期到四期的核心链路；五期、六期的 `market` / `strategy` / `image` / `ads` 复用同一任务总线、状态机和队列，不改变整体架构。
+
 关键设计：
 
 - **队列就是 `sessions_send` 的对应物**：Agent 之间不靠群聊互相 @，而是通过数据库任务记录和 Laravel 队列传递任务，避免飞书 Bot-to-Bot 循环限制。
@@ -70,15 +94,21 @@ flowchart TB
 
 ## 3. 角色与职责
 
-| Agent Key | 角色 | 阶段 | 主要产出 | 外部写入 |
-|---|---|---|---|---|
-| `lead` | 大总管 | 一期 | 任务拆解、派发、汇总 | 无 |
-| `voc` | VOC 市场分析师 | 一期 | 痛点、竞品弱点、证据来源报告 | 无 |
-| `geo` | GEO 内容优化师 | 一期 / 二期 | 独立站或商品长文草稿 | 二期经审批发布到 WooCommerce |
-| `reddit` | Reddit 运营 | 三期 | 选题、评论草稿 | 经审批后提交评论 |
-| `tiktok` | TikTok 编导 | 四期 | 分镜、图片、短视频 | 经审批后交付；不自动发布到 TikTok |
+| Agent Key | 对标编号 | 角色 | 阶段 | 主要产出 | 外部写入 |
+|---|---|---|---|---|---|
+| `lead` | — | 大总管 | 一期 | 任务拆解、派发、汇总 | 无 |
+| `voc` | 07 | 评论 / VOC 分析 | 一期 | 归因统计、痛点、竞品弱点、证据 | 无 |
+| `geo` | 03 | Listing / GEO 内容 | 一期 / 二期 | 标题、详情、Product Brief | 二期经审批发布到 WooCommerce |
+| `reddit` | — | Reddit 运营 | 三期 | 选题、评论草稿 | 经审批后提交评论 |
+| `image` | 04 | 商品图片 | 四期 | 9 图规划、出图 Prompt、合规校验 | 经审批后交付 |
+| `tiktok` | 05 | 商品视频 | 四期 | 脚本、分镜、配音、短视频 | 经审批后交付；不自动发布到 TikTok |
+| `market` | 01 | 市场分析 | 五期 | 容量、集中度、价格带、配置机会 | 无 |
+| `strategy` | 02 | 产品策略 | 五期 | 定位、定价、SKU 角色、主卖点 | 无 |
+| `ads` | 06 | 广告诊断 | 六期 | 漏斗诊断、盈亏线、P0/P1/P2 动作 | 只建议，不执行后台 |
 
 角色设计原则：按职能划分，不按平台划分。GEO 负责内容策略与输出，Reddit / TikTok 只做平台格式适配与执行，避免同一份品牌内容在不同平台被重复“创作”。
+
+阶段说明：一期只启用 `lead` / `voc` / `geo`；`reddit` 三期接入，`image` / `tiktok` 四期接入，`market` / `strategy` 五期接入，`ads` 六期接入，避免一次性铺开。
 
 ## 4. 核心机制
 
@@ -97,7 +127,7 @@ flowchart TB
 - 普通子任务投递到 `team` 队列。
 - 图片 / 视频生成投递到 `team-media` 队列，低并发运行，控制外部 API 成本。
 - 依赖关系使用 `step_no` + `depends_on` 表达；`depends_on` 引用上游的 `step_no`，子任务成功后调用 `dispatchReadySubtasks()` 释放后继。
-- 子任务执行前必须把主任务绑定的 `store_name` 写入子会话：`CurrentStoreManager::set("team_{task_id}_{agent}", $storeName)`，否则现有商品/站点类工具会提示未选站点。
+- 需要站点的子任务执行前，把主任务的 `store_name` 写入子会话：`CurrentStoreManager::set("team_{task_id}_{agent}", $storeName)`；`market` / `ads` 等无站点任务跳过绑定。
 - 取消只对 `pending` / `waiting_approval` 立即生效；`running` 子任务标记 `cancelled` 后由执行代码在每次外部副作用前检查状态，不能强行中断已发出的请求。
 
 幂等要求：
@@ -125,7 +155,7 @@ flowchart TB
 - 工作区：`storage/app/team/{task_no}/{agent}/`。
 - 会话：`team_{task_id}_{agent}`，与客服会话互不影响。
 - 工具集：通过 `ToolRegistry::only([...])` 按 Agent 裁剪。
-- 提示词：放在 `resources/prompts/team/*.md`，不把长提示词写进 Provider。
+- 提示词：放在 `resources/prompts/team/{agent}/*.md`，不把长提示词写进 Provider。
 
 ### 4.4 模型分级
 
@@ -143,6 +173,100 @@ flowchart TB
 - 审批通过后重新投递执行 Job；拒绝则将子任务置为 `cancelled`。
 - 审批与执行结果写入 `agent` 日志通道，保留任务号、子任务号、操作人、内容哈希与结果。
 
+### 4.6 确定性计算层
+
+原则：**能算的别让模型猜**。所有金额、比例、字符数、计数、参数溯源都由 PHP 服务计算，模型只做解读和表达。
+
+一期实现：
+
+- `ReviewExtractor`：把页面文本或粘贴文本转成结构化评论（评分、正文、日期、来源）；抽取由模型完成，`ReviewStats` 只接收结构化结果。抽取结果必须保留来源 URL 或原文片段，无法溯源的条目不进入统计。
+- `ReviewStats`：输入标准化评论数组，输出总数、评分分布、问题类型计数、Top 关键词、可修复率；VOC Agent 只解读结果。
+- `ListingLint`：标题字符数（`mb_strlen`，字符不是字节）、平台上限、禁用词、核心词覆盖、重复词、促销词、表情符号。核心词来自任务输入或商品标题；缺失时跳过覆盖检查并标记 `[KEYWORDS_MISSING]`。
+- `SpecConsistency`：标题与正文中的每个数字必须能溯源到 `spec_table`；支持千分位、单位换算和允许列表（年份等常量）。
+
+后续阶段：
+
+- `MarketMetrics`：容量、CR3/CR10/HHI、价格带分箱与波谷、配置交叉表。
+- `PricingCalculator`：净利率、盈亏价、目标价、优惠券余量。
+- `AdMetrics`：盈亏线 ROAS/ACOS、可承受 CPC、P0/P1/P2 分级。
+
+约束：
+
+- 工具返回「数值 + 来源字段」，提示词禁止让模型自行重算。
+- 模型怀疑数字不一致时输出 `[METRIC_SUSPECT]`，由人检查脚本输入，而不是在 Prompt 里再算一遍。
+- 计算服务必须有固定样本和预期结果，作为回归测试。
+
+### 4.7 输入/输出契约（Product Brief）
+
+新增 `App\Agent\Team\Contracts\ProductBrief`，作为 VOC / GEO / 图片 / 视频 / Reddit / 发布之间的通信契约。
+
+阻塞字段（缺任一则下游拒绝执行）：
+
+- `product_name`
+- `target_market`
+- `platform`
+- `core_selling_point`：一句话主卖点，必须可验证
+- `secondary_points`：3–5 条副卖点
+- `spec_table`：唯一数值来源
+- `forbidden_words`
+- `usage_scope_confirmed`
+
+补充字段：`package_content`、`warranty`、`keyword_classified`、`visual_tone_hint`、`review_insights`。
+
+规则：
+
+- 缺失字段返回 `[UPSTREAM_MISSING]` 并停止，禁止用推测值填充。
+- GEO 在一期产出 `product_brief.json`，存入 `team_artifacts`（`kind=product_brief`）。
+- 图片、视频、Reddit、发布消费同一份 brief，避免每个 Agent 各自“理解”一遍卖点。
+- 跨模块完成后做一次一致性比对：主卖点、关键参数、禁用词、视觉调性。
+
+归属与版本：
+
+- 五期之前由 GEO 根据用户输入和商品信息生成初版 brief；五期起由 `strategy` 持有 `core_selling_point` 等策略字段，GEO 只追加 `keyword_classified`、`review_insights` 和文案字段，不能覆盖主卖点。
+- brief 增加 `brief_version`、`source_agent`、`updated_at`；回流生成新版本，旧版本保留可追溯。
+- 阻塞校验只作用于下游消费者：GEO 的输入必须包含产品基础信息与 `spec_table`；`core_selling_point`、`secondary_points` 由 GEO 产出后才对图片 / 视频 / Reddit / 发布阻塞。
+
+### 4.8 合规守卫
+
+新增 `App\Agent\Team\Compliance\ComplianceGuard`，Prompt 与代码双层拦截：
+
+| 规则 | 拦截内容 | 处理 |
+|---|---|---|
+| R1 | 绝对化用语（最好、100%、永久） | 改写为可验证的量化表达 |
+| R2 | 未授权品牌词 / 型号 | 改为“兼容 <品牌> <型号>”或删除 |
+| R3 | 参数虚标 | 数值必须能在 `spec_table` 找到，否则删除并记录 `[PARAM_DROPPED]` |
+| R4 | 标题促销词 | 移出标题，记录 `[MOVE_TO_DESCRIPTION]` |
+| R5 | 医疗功效、安全承诺、金融收益 | 删除并记录 `[SENSITIVE_REMOVED]` |
+| R6 | 超出 `usage_scope_confirmed` 的场景 | 删除并记录 `[SCENE_DROPPED]` |
+
+- Guard 负责检测、拦截与标注；改写由 Agent 在 Prompt 约束下完成，改写后必须重新扫描通过。
+- 每次面向买家的文本或素材输出末尾必须附「合规扫描结果」区块；未命中也要写「无命中」。
+- 图片 / 视频额外规则：不伪造认证标识、不伪造买家评价截图、不生成可识别真人面孔、不特指竞品外观做对比、图内参数与 `spec_table` 一致。
+- 合规不通过的产物不能进入发布审批。
+
+### 4.9 自检清单
+
+- 每个 Agent 产出 `qa_checklist.json`，每项为二元判断（通过 / 不通过），不允许“尽量”“注意”这类模糊项。
+- 一期检查项：语言规则、数值溯源、标题长度、禁用词、参数漂移、无 `TODO` 占位、证据来源可定位（URL 或原文片段）。
+- 自检不通过时子任务置为 `failed`，不允许标记 `succeeded`，也不允许进入发布审批。
+- 清单摘要写入飞书进度卡片。
+
+### 4.10 Prompt 规范
+
+所有 `resources/prompts/team/*` 使用五段结构：
+
+1. ROLE：角色、平台、判断标准。
+2. CONTEXT：平台硬规则、类目特性、业务约束。
+3. INPUT：必需字段，缺失则返回 `[INPUT_MISSING]`，禁止猜测。
+4. OUTPUT：固定 Markdown 标题，便于下游解析。
+5. SELF-CHECK：二元检查项，任一不通过则重写。
+
+语言规则：
+
+- 面向买家的文本使用目标市场母语，禁止先写英文再翻译。
+- 内部备注用中文；参数统一公制单位。
+- 平台规则写在 CONTEXT，不写在 OUTPUT。
+
 ## 5. 数据模型
 
 ### 5.1 `team_tasks`
@@ -153,8 +277,8 @@ flowchart TB
 | `task_no` | string unique | 对外展示任务号，如 `T20261209-001` |
 | `session_id` | string | 发起会话 |
 | `chat_id` | string | 飞书群 ID，用于回推进度 |
-| `store_name` | string | 目标站点标识，对应 `services.store.sites[].name` |
-| `locale` | string | 内容语言，如 `en` / `ja`，默认取站点配置 |
+| `store_name` | string nullable | 目标站点标识；内容 / 发布类任务必填，`market` / `ads` 等可空 |
+| `locale` | string | 内容语言，如 `en` / `ja`；默认取站点配置，站点未配置时为 `en` |
 | `requester_id` | string | 发起人 open_id，用于审批校验 |
 | `goal` | text | 用户原始目标 |
 | `status` | string | 主任务状态 |
@@ -192,7 +316,7 @@ flowchart TB
 |---|---|---|
 | `id` | bigint | 主键 |
 | `subtask_id` | bigint | 关联子任务 |
-| `kind` | string | `report` / `content` / `storyboard` / `image` / `video` |
+| `kind` | string | `report` / `content` / `product_brief` / `qa_checklist` / `compliance_report` / `metrics` / `storyboard` / `image` / `video` |
 | `path` | string | 工作区相对路径 |
 | `meta_json` | json nullable | 标题、来源、尺寸、时长等 |
 
@@ -226,6 +350,8 @@ flowchart TB
 
 ### 7.1 一期：底座 + VOC + GEO 文本
 
+> 交付建议：一期拆成 1A（任务总线 + VOC / GEO 基础文本 + 飞书）和 1B（ReviewStats / ListingLint、Product Brief、合规与自检）；1A 先跑通链路，1B 补齐质量闸门。
+
 **范围**
 
 - 任务表、任务总线、状态机、任务 Job。
@@ -234,12 +360,16 @@ flowchart TB
 - GEO Agent：结合任务指定站点的 WooCommerce 商品信息，输出 WooCommerce 可用的长文草稿。
 - 飞书入口、进度卡片、状态查询、取消。
 - 模型分级配置。
+- 确定性计算：`ReviewStats`（评论归因统计）、`ListingLint`（标题 / 禁用词 / 堆砌）、`SpecConsistency`（参数溯源）。
+- Product Brief 契约产物，供二期发布和四期图片 / 视频消费。
+- 合规守卫与自检清单，未通过不得标记成功。
 
 **数据来源**
 
 - 一期支持用户提供 URL，或直接在飞书消息中粘贴评论文本。
 - 暂不支持 CSV / 文件上传：现有 `FeishuBot` 只处理文本消息，`FeishuClient` 也没有文件下载能力；文件能力补齐后再开放。
 - 页面抓取必须复用现有 `SafeUrlFetcher`，保留其重定向逐跳校验、私网地址拦截、robots、超时、字节和页数限制，禁止直接 `Http::get()` 抓取用户 URL。
+- GEO 的 `spec_table` 优先从目标 WooCommerce 商品属性读取；缺失时要求用户粘贴参数，仍缺失则返回 `[INPUT_MISSING]`，不生成推测参数。
 - 不依赖 Amazon 官方评价 API；如后续需要批量数据，再评估第三方数据源或搜索 API。
 
 **产物**
@@ -256,14 +386,19 @@ flowchart TB
 | P1-02 | 大总管输出 2–5 个子任务，Agent 和依赖合法 | 单元测试覆盖 Schema 收敛与非法计划兜底 |
 | P1-03 | 无依赖子任务并发执行，有依赖子任务等待上游 | 队列测试 + 状态断言 |
 | P1-04 | 子任务状态严格按状态机流转，重复 Job 不重复执行 | 功能测试模拟重复投递 |
-| P1-05 | VOC 报告包含至少 3 条痛点、对应证据 URL，不编造数据 | 人工抽查 + 结构化断言 |
-| P1-06 | GEO 草稿包含标题、正文、数据或来源引用，无关键词堆砌 | 人工抽查 + 提示词约束 |
+| P1-05 | VOC 报告包含至少 3 条痛点、对应证据 URL 或原文片段；统计数字由 `ReviewStats` 计算并可从原始数据复现 | 人工抽查 + 结构化断言 |
+| P1-06 | GEO 草稿包含标题、正文、数据或来源引用；通过 `ListingLint` 与 `SpecConsistency` | 人工抽查 + 工具断言 |
 | P1-07 | 每个子任务完成/失败后飞书收到进度卡片 | 手工验证 |
 | P1-08 | `任务状态` 与 `取消任务` 可用 | 手工验证 + 功能测试 |
 | P1-09 | 一期不产生任何外部平台写入，仅对用户提供的 URL 做只读抓取 | 代码审查 + 网络调用断言 |
 | P1-10 | 新增测试全部通过，`pint` 无格式问题 | `php artisan test` + `vendor/bin/pint --test` |
 | P1-11 | 站点缺失或不存在时拒绝创建任务 | 功能测试 |
 | P1-12 | GEO 子任务能读取目标站点商品信息（子会话已绑定站点） | 功能测试 |
+| P1-13 | 模型不自行重算统计指标，报告数字与 `ReviewStats` 输出一致 | 对比测试 |
+| P1-14 | 标题超长、禁用词、参数无法溯源时被工具拦截 | 工具单测 |
+| P1-15 | `product_brief.json` 必填字段齐全，下游可消费 | Schema 校验 |
+| P1-16 | 每次面向买家的文本产物都包含合规扫描区块；无命中时写「无命中」 | 结构化断言 |
+| P1-17 | 自检清单未通过时子任务不能标记成功 | 状态机测试 |
 
 **一期不做**
 
@@ -278,7 +413,7 @@ flowchart TB
 - `ContentPublisher` 接口与 `WooCommercePublisher` 实现。
 - 支持创建草稿、更新商品描述、发布文章；默认创建草稿。
 - 所有外部写入（含创建草稿）都进入审批，审批通过后才执行；草稿创建与正式发布使用不同审批动作。
-- 商品描述走 WooCommerce REST `/wp-json/wc/v3/products/{id}`，博客文章走 WP REST `/wp-json/wp/v2/posts`；写入需要具备写权限的密钥或 Application Password，并默认 `status=draft`。
+- 商品描述走 WooCommerce REST `/wp-json/wc/v3/products/{id}`，博客文章走 WP REST `/wp-json/wp/v2/posts`；沿用现有 `/wp-json` 与 `?rest_route=` 回退逻辑。写入需要具备写权限的密钥或 Application Password，并默认 `status=draft`。
 - 站点写入凭证从站点配置注入，不进入模型上下文。
 - Shopify 只保留接口与配置位，不实现。
 
@@ -293,13 +428,15 @@ flowchart TB
 | P2-05 | 凭证不出现在日志、模型上下文和飞书消息 | 代码审查 + 日志抽查 |
 | P2-06 | 同一子任务重复审批不会重复发布 | 幂等测试 |
 | P2-07 | 站点禁用 REST API 或权限不足时返回明确错误，不重复写入 | 模拟 401/403/404 |
+| P2-08 | 自检清单或合规扫描未通过时禁止进入发布审批 | 状态机测试 |
 
 ### 7.3 三期：Reddit 半自动运营
 
 **范围**
 
 - `RedditClient`：OAuth 读取、搜索帖子与评论；API 访问需按 Reddit 当前政策申请并遵守额度。
-- Reddit Agent：根据 VOC 结论生成评论草稿。
+- Reddit Agent：根据 VOC 结论和 Product Brief 的 `core_selling_point` 生成评论草稿。
+- 评论草稿必须通过 ComplianceGuard，不允许绝对化、未授权品牌或参数虚标。
 - 审批通过后才允许提交评论；审批内容与提交内容用哈希绑定，提交结果与链接回推飞书。
 - 不做自动养号、多账号切换、批量点赞或私信。
 
@@ -313,11 +450,14 @@ flowchart TB
 | P3-04 | 限流、权限或平台错误能回发明确原因 | 模拟错误响应 |
 | P3-05 | 不实现自动养号相关能力 | 代码审查 |
 
-### 7.4 四期：TikTok 编导 + 火山方舟媒体生成
+### 7.4 四期：商品图片 + TikTok 视频 + 火山方舟媒体生成
 
 **范围**
 
-- TikTok Agent 生成结构化分镜（建议 25 宫格），包含镜头、画面、文案、时长。
+- Image Agent：生成 9 图规划（主图、场景、细节、参数、包装、对比、步骤、背书、售后）、画面描述与出图 Prompt，消费 Product Brief 的主卖点和参数；商品图优先使用实拍参考图做图生图，避免模型改变产品外观；无实拍图时降级为文生图并标记必须人工复核。
+- TikTok Agent 生成结构化分镜（建议 25 宫格），包含镜头、画面、文案、时长；配音字幕与 Product Brief 一致。
+- 图片 / 视频必须通过合规校验：不伪造认证标识、评价截图、真人面孔，不特指竞品外观。
+- 配音与字幕优先使用供应商能力；若火山方舟当前模型不支持音频，则输出配音稿和 SRT 字幕文件，视频先交付无声版。
 - `MediaGenerator` 接口与 `ArkMediaGenerator` 默认实现。
 - 图片生成同步返回；视频生成异步提交并轮询。
 - 媒体任务进入 `team-media` 队列，限制并发、时长和次数。
@@ -334,6 +474,59 @@ flowchart TB
 | P4-04 | 切换 `team.media.driver` 即可替换供应商，业务代码不改 | 配置切换测试 |
 | P4-05 | 超过时长、次数或并发限制时拒绝执行并提示 | 限额测试 |
 | P4-06 | 视频可上传并回推飞书；超限时有压缩或下载链接降级 | 手工验证 |
+| P4-07 | 图片 / 视频中的卖点与参数与 Product Brief 一致 | 一致性比对 |
+| P4-08 | 商品图使用实拍参考图生成，产品外观无明显改变 | 人工抽查 |
+| P4-09 | 供应商不支持音频时，能输出配音稿与 SRT 字幕 | 功能测试 |
+
+### 7.5 五期：市场分析 + 产品策略
+
+> 五期、六期为路线占位，不进入当前排期；一期到四期稳定后再启动。
+
+**范围**
+
+- `market` Agent：导入类目 CSV，调用 `MarketMetrics` 计算容量、CR3/CR10/HHI、价格带分箱与波谷、配置交叉表；模型只解读。
+- `strategy` Agent：调用 `PricingCalculator` 计算净利率、盈亏价、目标价、优惠券余量；输出定位、配置、SKU 四角色（引流 / 利润 / 形象 / 防守）和唯一主卖点。
+- `strategy` 产出上游 `product_brief`，`market` 的分析结果作为 `strategy` 的输入；brief 供 GEO / 图片 / 视频消费。
+- `market` 的 `source_platform`（研究平台）与 brief 的 `platform`（发布平台）分开记录，由 `strategy` 映射，避免把研究平台当成发布平台。
+- 继续遵守输入契约：缺列返回 `[INPUT_MISSING]`，不猜数据。
+
+**数据来源**
+
+- 类目 CSV 由 Web 后台上传或 CLI 导入，存入工作区；不依赖飞书文件消息。
+- 导入仅限后台登录用户或服务器 CLI，限制文件类型与大小，解析前校验表头。
+- 解析器按列名映射，缺列返回 `[INPUT_MISSING]`；导出格式变化时更新解析器并补回归样本。
+
+**验收标准**
+
+| 编号 | 验收项 | 验证方式 |
+|---|---|---|
+| P5-01 | 同一份样本 CSV 重复计算结果一致，指标可复现 | 回归测试 |
+| P5-02 | 缺失关键列时返回 `[INPUT_MISSING]` 并列出可用列 | 功能测试 |
+| P5-03 | 定价公式有单元测试，盈亏价与净利率可手算复核 | 单元测试 |
+| P5-04 | 输出唯一主卖点和 3–5 条副卖点，下游可直接消费 | Schema 校验 |
+| P5-05 | 税率、平台费率可配置，不写死在 Prompt 里 | 配置切换测试 |
+
+### 7.6 六期：广告诊断 + 评论回流闭环
+
+**范围**
+
+- `ads` Agent：导入广告报表，调用 `AdMetrics` 计算盈亏线 ROAS/ACOS、可承受 CPC，输出 P0/P1/P2（止血 / 改善 / 放量）动作清单；只建议，不执行后台。分级阈值、税率、平台费率放配置，按站点和类目校准。
+- 评论回流：VOC 的归因结果回流 GEO 的注意事项段和 Image 的详情图规划。
+- 广告回流：CTR 低回流图片，零订单回流 Listing，ROAS 达标才建议放量。
+- 每次回流生成新版本 Product Brief 和自检清单，保留版本记录。
+
+**数据来源**
+
+- 广告报表由 Web 后台或 CLI 导入，不依赖飞书文件消息；字段映射与五期共用。
+
+**验收标准**
+
+| 编号 | 验收项 | 验证方式 |
+|---|---|---|
+| P6-01 | 广告指标由 `AdMetrics` 计算，与样本报表可复现 | 回归测试 |
+| P6-02 | 输出 P0/P1/P2 动作清单，不直接修改任何后台 | 代码审查 + 网络调用断言 |
+| P6-03 | 回流后生成新版本 brief，旧版本可追溯 | 版本测试 |
+| P6-04 | 闭环案例可按固定输入复跑，结果一致 | 端到端回归 |
 
 ## 8. 关键接口与配置
 
@@ -352,6 +545,8 @@ interface MediaGenerator
 }
 ```
 
+`ImageRequest` 需支持 `reference_images`（商品实拍图）与 `aspect_ratio`；`VideoRequest` 同样支持首帧参考图，商品视频优先走图生视频。
+
 默认实现 `ArkMediaGenerator`；其他供应商实现同一接口后，在 `AppServiceProvider` 中按配置绑定即可。
 
 ### 8.2 内容发布适配器
@@ -367,6 +562,8 @@ interface ContentPublisher
 }
 ```
 
+`ContentDraft` 需包含 `type=product|post`、`store_name`、`locale`、`brief_version`；`WooCommercePublisher` 根据 `type` 选择 WC REST 商品接口或 WP REST 文章接口。
+
 二期实现 `WooCommercePublisher`；Shopify 后续实现 `ShopifyPublisher`，Agent 与工具不需要改。
 
 ### 8.3 `config/team.php`
@@ -378,11 +575,24 @@ return [
         'voc' => ['model' => env('TEAM_VOC_MODEL')],
         'geo' => ['model' => env('TEAM_GEO_MODEL')],
         'reddit' => ['model' => env('TEAM_REDDIT_MODEL')],
+        'image' => ['model' => env('TEAM_IMAGE_MODEL')],
         'tiktok' => ['model' => env('TEAM_TIKTOK_MODEL')],
+        'market' => ['model' => env('TEAM_MARKET_MODEL')],
+        'strategy' => ['model' => env('TEAM_STRATEGY_MODEL')],
+        'ads' => ['model' => env('TEAM_ADS_MODEL')],
     ],
 
     'publish' => [
         'driver' => env('TEAM_PUBLISH_DRIVER', 'woocommerce'),
+    ],
+
+    'platform_specs' => [
+        'path' => resource_path('specs/platforms'),
+        'default' => 'woocommerce',
+    ],
+
+    'compliance' => [
+        'enabled' => true,
     ],
 
     'media' => [
@@ -416,6 +626,13 @@ return [
 
 启动脚本同步加入 `scripts/start-feishu.ps1` 与 `scripts/start-feishu.bat`。
 
+### 8.5 平台规范与 Prompt 文件
+
+- 平台规范放 `resources/specs/platforms/{platform}.json`，一期先建 `woocommerce.json`，包含内部建议的标题长度（60–70 字符）、描述结构、禁用词、图片规则、版本与更新时间。WooCommerce 没有统一硬上限，这里是项目内部规范，可按主题和 SEO 调整。
+- 后续扩展 `amazon.json` / `shopee.json` / `mercadolivre.json` / `tiktokshop.json`，只改配置不改代码。
+- 平台规则变更时更新配置并记录版本；发布前重新跑 `ListingLint`，不依赖上一次结果。
+- Prompt 放 `resources/prompts/team/{agent}/00_system.md` 与任务级 Prompt，遵循 4.10 的五段结构。
+
 ## 9. 工程改动清单
 
 ### 9.1 新增
@@ -431,12 +648,20 @@ return [
 | `app/Jobs/TeamTaskJob.php`、`TeamSubtaskJob.php` | 规划与子任务执行 |
 | `app/Console/Commands/ExpireTeamApprovals.php` | 清理过期审批与超时子任务 |
 | `tests/Feature/Team/*`、`tests/Unit/Team/*` | 任务总线、规划器、状态机与工具测试 |
+| `app/Agent/Team/Metrics/ReviewStats.php`、`ListingLint.php`、`SpecConsistency.php` | 一期确定性计算 |
+| `app/Agent/Team/Extractors/ReviewExtractor.php` | 评论结构化抽取 |
+| `app/Agent/Team/Metrics/MarketMetrics.php`、`PricingCalculator.php`、`AdMetrics.php` | 五期、六期确定性计算 |
+| `app/Http/Controllers/Team/TeamImportController.php`、`app/Console/Commands/ImportTeamData.php` | CSV 导入入口 |
+| `app/Agent/Team/Contracts/ProductBrief.php` | 模块间契约与校验 |
+| `app/Agent/Team/Compliance/ComplianceGuard.php` | 文本与媒体合规检查 |
+| `resources/specs/platforms/woocommerce.json` | 平台输出规范 |
+| `resources/samples/team/*` | 回归样本与预期结果 |
 | `app/Agent/Tools/Team/*.php` | 抓取、保存产物、发布、审批等工具 |
 | `app/Agent/Integrations/MediaGenerator.php`、`ArkMediaGenerator.php` | 媒体生成接口与默认实现 |
 | `app/Agent/Integrations/ContentPublisher.php`、`WooCommercePublisher.php` | 发布接口与 WooCommerce 实现 |
 | `app/Agent/Integrations/RedditClient.php` | 三期 Reddit 客户端 |
 | `config/team.php` | 团队配置 |
-| `resources/prompts/team/*.md` | 各角色提示词 |
+| `resources/prompts/team/{agent}/*.md` | 各角色系统与任务提示词 |
 
 ### 9.2 修改
 
@@ -449,6 +674,7 @@ return [
 | `app/Agent/AssistantMenu.php` | 增加「内容矩阵」入口按钮 |
 | `app/Agent/Integrations/FeishuClient.php` | 增加卡片更新、图片/文件上传与发送 |
 | `config/queue.php` | 新增 `team`、`team-media` 队列 |
+| `config/services.php` | 站点配置增加可选 `locale`（默认 `en`），供团队任务确定输出语言 |
 | `scripts/start-feishu.ps1`、`.bat` | 启动新队列 worker |
 | `docs/agent-team-pipeline.md` | 随实现进度同步更新 |
 
@@ -459,14 +685,23 @@ return [
 | 评论页反爬 | VOC 数据抓取不稳定 | 优先用户提供 URL / 文本；失败降级为人工提供数据 |
 | WooCommerce 写权限 | 误发布或凭证泄露 | 使用最小权限账号；所有写入（含草稿）都需审批；默认 `draft` |
 | WooCommerce REST 被禁用 | 二期无法写入 | 发布前做连通性与权限预检；失败回发明确原因，不重试写入 |
+| 页面构建器覆盖描述 | 发布后前台不生效 | 发布前确认主题使用标准 `description` / `short_description`，必要时改用区块字段 |
 | Reddit 平台规则 | 封号、限流、内容被删 | 只做搜索与草稿；审批后提交；不做自动养号 |
 | Reddit API 审批/额度 | 三期能力不可用 | 先只读搜索 + 草稿；API 不可用时人工复制草稿 |
 | 火山方舟成本 | 视频生成费用不可控 | 限制时长、次数和并发；`team-media` 低并发 |
 | 媒体任务耗时 | 队列超时或重复提交 | 异步任务 + 轮询；`retry_after` 大于超时；状态幂等 |
 | 飞书文件大小限制 | 视频无法回传 | 压缩或提供受控下载链接 |
+| 视频模型无音频 | 交付不完整 | 输出配音稿 / 字幕，后续接 TTS 合成 |
 | 飞书 3 秒限制 | 入口阻塞 | 入口只入队，规划与执行异步化 |
 | 任务超时卡死 | 任务永久 running | 调度命令超时置 failed，允许人工重试 |
 | 模型成本 | 多 Agent 调用放大费用 | 分级模型；限制 `max_steps`；子任务上下文独立且可压缩 |
+| 模型编造数字 | 报告不可信 | Metrics 服务计算 + 溯源校验 + `[METRIC_SUSPECT]` |
+| 跨模块参数漂移 | 文案、图片、视频卖点不一致 | Product Brief 契约 + 一致性比对 |
+| 纯文生图改变产品外观 | 商品图不可用 | 图生图 + 实拍参考图 + 人工抽查 |
+| 合规违规 | 下架、限流、法律风险 | ComplianceGuard + 自检闸门 + 发布前复检 |
+| 平台规则变化 | 字符上限 / 禁用词过期 | 平台规范版本化，发布前重新跑 `ListingLint` |
+| 导出字段变化 | CSV 解析失败 | 解析器版本化 + `[INPUT_MISSING]` + 回归样本 |
+| 评论含个人信息 | 隐私与合规风险 | 入库前脱敏，移除姓名、电话、地址、订单号 |
 
 ## 11. 交付顺序
 
@@ -474,5 +709,7 @@ return [
 2. 在测试 WooCommerce 站点完成二期端到端验证后，再开放生产站点写入。
 3. 三期 Reddit 先以只读搜索 + 草稿上线，审批提交单独开关。
 4. 四期媒体能力先在测试密钥下验证成本与稳定性，再切换默认供应商。
+5. 五期先做离线 CSV 分析与策略计算，不接平台 API；策略结果先生成 brief，人工确认后再进入内容生产。
+6. 六期先做只读广告诊断和回流建议，不接自动调价；闭环案例通过后再考虑自动化。
 
 每期完成后同步更新本文档的「当前状态」与 `/help`、菜单文案，避免文档与实现不一致。
