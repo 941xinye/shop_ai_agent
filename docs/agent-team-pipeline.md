@@ -180,9 +180,9 @@ flowchart TB
 一期实现：
 
 - `ReviewExtractor`：把页面文本或粘贴文本转成结构化评论（评分、正文、日期、来源）；抽取由模型完成，`ReviewStats` 只接收结构化结果。抽取结果必须保留来源 URL 或原文片段，无法溯源的条目不进入统计。
-- `ReviewStats`：输入标准化评论数组，输出总数、评分分布、问题类型计数、Top 关键词、可修复率；VOC Agent 只解读结果。
+- `ReviewStats`：输入标准化评论数组，输出总数、评分分布、问题类型计数、Top 关键词、可修复率（可修复问题数 / 问题总数）；VOC Agent 只解读结果。
 - `ListingLint`：标题字符数（`mb_strlen`，字符不是字节）、平台上限、禁用词、核心词覆盖、重复词、促销词、表情符号。核心词来自任务输入或商品标题；缺失时跳过覆盖检查并标记 `[KEYWORDS_MISSING]`。
-- `SpecConsistency`：标题与正文中的每个数字必须能溯源到 `spec_table`；支持千分位、单位换算和允许列表（年份等常量）。
+- `SpecConsistency`：标题、短描述和正文中与商品参数相关的数字必须能溯源到 `spec_table`；支持千分位、单位换算和允许列表（步骤序号、年份等常量）。
 
 后续阶段：
 
@@ -374,8 +374,8 @@ flowchart TB
 
 **产物**
 
-- VOC：`report.md` + `report.json`，包含痛点、竞品弱点、证据 URL、置信度。
-- GEO：`content.md` + `content.json`，包含标题、摘要、正文、来源引用、目标站点、建议发布方式。
+- VOC：`report.md`、`report.json`、`reviews.normalized.json`、`metrics.json`、`evidence.json`。
+- GEO：`product_brief.json`、`content.json`、`content.md`、`lint_report.json`、`qa_checklist.json`。
 - 所有产物写入 `storage/app/team/{task_no}/{agent}/`。
 
 **验收标准**
@@ -399,12 +399,190 @@ flowchart TB
 | P1-15 | `product_brief.json` 必填字段齐全，下游可消费 | Schema 校验 |
 | P1-16 | 每次面向买家的文本产物都包含合规扫描区块；无命中时写「无命中」 | 结构化断言 |
 | P1-17 | 自检清单未通过时子任务不能标记成功 | 状态机测试 |
+| P1-18 | VOC 抽取结果保留来源片段，PII 已脱敏，无法溯源的条目不进入统计 | 结构化断言 |
+| P1-19 | GEO 输出 3 个标题、短描述、详情 HTML 和关键词分类 | Schema 校验 |
+| P1-20 | `spec_table` 来自商品属性或用户输入；为空时返回 `[SPEC_MISSING]` | 功能测试 |
 
 **一期不做**
 
 - 不发布到 WooCommerce。
 - 不调用 Reddit / TikTok / 火山方舟。
 - 不做多飞书机器人。
+
+#### 7.1.1 VOC Agent 实现细节
+
+**目标**：把用户提供的评论页或粘贴文本，转成可复现的痛点报告和证据集，供 GEO 使用。
+
+**输入契约**
+
+```json
+{
+  "source_type": "url|text",
+  "source": "https://... 或评论文本",
+  "site_name": "可选，提供后绑定子会话",
+  "product_name": "可选",
+  "locale": "en",
+  "max_reviews": 200
+}
+```
+
+规则：`source` 必填；URL 仅允许 `http/https`；文本长度 50–50,000 字符；`max_reviews` 20–500，默认 200。不满足时返回 `[INPUT_MISSING]`，不创建子任务。
+
+**处理链路**
+
+```mermaid
+flowchart LR
+    A[URL / 粘贴文本] --> B[fetch_review_source]
+    B --> C[extract_reviews]
+    C --> D[compute_review_stats]
+    D --> E[VOC Agent 解读]
+    E --> F[report + reviews.normalized + metrics + evidence]
+```
+
+1. `fetch_review_source`
+   - URL：调用 `SafeUrlFetcher::fetch($url, 2 * 1024 * 1024)`，检查 `isSuccessful()`；HTML 去导航、页脚、脚本，保留正文段落；失败返回 `[SOURCE_UNREACHABLE]`。
+   - 文本：直接清洗空白、重复换行和页眉页脚。
+2. `extract_reviews`
+   - 按 20–30 段分批调用 `LLMClient::chatStructured()`，Schema 固定为 `{reviews:[{rating,text,date,author,source_url,source_snippet}]}`。
+   - 按 `sha1(text)` 去重；PII 脱敏（姓名、电话、地址、订单号）；没有来源片段的条目丢弃；最多保留 200 条。
+   - 0 条返回 `[NO_REVIEWS]`；少于 20 条标记 `[LOW_SAMPLE]` 并降低置信度。
+3. `compute_review_stats`
+   - 输出总数、评分分布、平均分、差评率、问题类型计数、Top 关键词、可修复率；模型不得重算。
+   - 问题类型固定：质量 / 耐用、尺寸 / 适配、兼容性、物流、包装、说明书、缺件、虚假宣传、价格 / 价值、售后。
+4. `VOC Agent` 解读
+   - 只基于 metrics 和 evidence 写报告；事实与推断分开；每条痛点必须带证据编号。
+5. `save_voc_report` 落盘。
+
+**报告结构**（固定标题）
+
+1. 数据概览：来源、条数、时间范围、评分。
+2. 评分与情绪。
+3. 问题归因 Top 5：数量、占比、证据。
+4. 用户原话证据：原文 + 来源。
+5. 竞品 / 品类弱点。
+6. 机会点与内容建议：供 GEO 使用的痛点、场景、禁用表达。
+7. 数据限制与置信度。
+8. 合规扫描结果：VOC 为内部报告，若不含面向买家文本写「不适用」。
+
+`report.json` 顶层字段：`source`、`metrics`、`issues[]`、`evidence[]`、`opportunities[]`、`confidence`、`limitations`。
+
+**工具与产物**
+
+- 工具：`fetch_review_source`、`extract_reviews`、`compute_review_stats`、`save_voc_report`；需要商品上下文时复用 `get_product_details`。
+- 产物：`report.md`、`report.json`、`reviews.normalized.json`、`metrics.json`、`evidence.json`。
+- 标记：`[INPUT_MISSING]`、`[SOURCE_UNREACHABLE]`、`[NO_REVIEWS]`、`[LOW_SAMPLE]`、`[PII_REMOVED:n]`、`[METRIC_SUSPECT]`。
+
+**Prompt 要点**
+
+- ROLE：跨境电商评论分析师，先证据后结论。
+- INPUT：只接受 metrics 和 normalized reviews；缺字段拒答。
+- OUTPUT：固定标题；每条结论必须带 evidence id。
+- SELF-CHECK：数字可溯源、证据可定位、无编造、PII 已脱敏。
+
+**成本与限制**
+
+- 单任务最多 200 条评论、2MB 页面、3 次抓取重试；抽取批处理 30 条 / 次。
+- 只读，不登录、不绕过反爬；Amazon 等强反爬站点失败时提示用户粘贴文本。
+- `chatStructured()` 目前固定 `config('agent.model')`；需先按 3.4 增加可选 `model` 参数，VOC 才能使用 `TEAM_VOC_MODEL`。
+
+#### 7.1.2 GEO Agent 实现细节
+
+**目标**：基于指定 WooCommerce 商品，产出可发布的标题、短描述、详情 HTML、关键词和 Product Brief。
+
+**输入契约**
+
+```json
+{
+  "site_name": "required",
+  "product_id": "required，商品 ID 或 SKU",
+  "locale": "en",
+  "content_type": "product_description|blog_post",
+  "target_keywords": ["可选"],
+  "tone": "professional|friendly",
+  "forbidden_words": ["可选"]
+}
+```
+
+规则：站点必须存在；商品必须存在；`locale` 默认取站点配置，未配置时为 `en`；`content_type` 默认 `product_description`。
+
+**数据准备**
+
+当前 `WooCommerceProvider::mapProduct()` 只返回 `id/sku/name/category/price/currency/stock/description/image_url`，不足以生成参数化文案。需要补充：
+
+| 字段 | 用途 |
+|---|---|
+| `short_description` | 短描述基线 |
+| `description_html` / `description_text` | 保留段落结构，避免 `strip_tags` 后丢失信息 |
+| `attributes[]` | 组装 `spec_table` |
+| `variations[]` | 可变商品的规格差异；属性不足时按需拉取，最多 20 条 |
+| `images[]` | 图片 / 视频参考图与详情图规划 |
+| `tags[]`、`permalink`、`type` | 关键词与发布上下文 |
+| `weight`、`dimensions` | 尺寸 / 物流卖点，必须与 `spec_table` 一致 |
+
+`GetProductDetailsTool` 继续复用，扩展 `mapProduct` 或新增 `get_product_specs` 工具；`spec_table` 为空时返回 `[SPEC_MISSING]`，要求用户粘贴参数，禁止推测。
+
+**生成链路**
+
+```mermaid
+flowchart LR
+    A[站点 + 商品] --> B[get_product_details]
+    B --> C[build_product_brief]
+    C --> D[generate_listing]
+    D --> E[lint_listing]
+    E --> F[check_spec_consistency]
+    F --> G[scan_compliance]
+    G --> H[run_self_check]
+    H --> I[product_brief / content / lint_report / qa_checklist]
+```
+
+1. `build_product_brief`：生成 `core_selling_point`（一句可验证）、3–5 条副卖点、`usage_scope_confirmed`、`spec_table`、`forbidden_words`；阻塞字段不全则停止。
+2. `generate_listing`：一次 `chatStructured` 输出 3 个标题、短描述、详情 HTML、关键词分类；标题必须前置核心词。
+3. `lint_listing`：字符数（WooCommerce 内部 60–70）、禁用词、促销词、表情、重复词、核心词覆盖；不通过则重写一次。
+4. `check_spec_consistency`：短描述和详情 HTML 中与商品参数相关的数字必须溯源 `spec_table`；支持千分位、单位换算和 allowlist；无法溯源返回 `[PARAM_DROPPED]` 并阻止通过。
+5. `scan_compliance`：R1–R6；不合规重写一次，二次失败子任务失败。
+6. `run_self_check`：语言、标题、参数、禁用词、结构、无 `TODO`；输出 `qa_checklist.json`。
+
+**WooCommerce 输出格式**
+
+- 标题：3 个候选，商品标题内部上限 60–70 字符，博客标题 50–60 字符；无促销词、无表情、无全大写堆砌；飞书卡片展示字符数。一期默认取第一个通过 Lint 的标题，二期发布前由用户选一个。
+- 短描述：1–2 句，纯文本，≤ 300 字符，不含 HTML；博客场景作为 excerpt。
+- 详情 HTML：固定 6 段。
+  1. 开场：目标语言，1–2 句。
+  2. 核心卖点：3–5 条，每条带参数或证据。
+  3. 使用场景：必须在 `usage_scope_confirmed` 内。
+  4. 参数表：`<table>`，数值与 `spec_table` 完全一致。
+  5. 包装清单与保修。
+  6. 注意事项：仅当 VOC 有明确证据时生成。
+- `blog_post` 使用文章结构：H2 引言 / 问题 / 方案 / 证据 / FAQ / 结论；短描述作为 excerpt；正文中的参数仍须溯源 `spec_table`。
+- 关键词：写入 `content.json.keywords`，二期映射到 WooCommerce tags / meta；不堆在正文。
+- 合规扫描结果只写入 `content.json.compliance_scan`，不进入买家可见 HTML。
+- 详情 HTML 只允许 `h2/h3/p/ul/ol/li/table/thead/tbody/tr/th/td/strong/em/br`；保存前过滤 `script/style/iframe` 和 `on*` 属性。
+- `content.json` 顶层字段：`brief_version`、`titles[]`、`selected_title`、`short_description`、`description_html`、`keywords`、`compliance_scan`、`lint`。
+
+**工具与产物**
+
+- 工具：`get_product_details`（扩展）、`build_product_brief`、`generate_listing`、`lint_listing`、`check_spec_consistency`、`scan_compliance`、`run_self_check`、`save_artifact`。
+- 产物：`product_brief.json`、`content.json`、`content.md`、`lint_report.json`、`qa_checklist.json`。
+- 标记：`[INPUT_MISSING]`、`[PRODUCT_NOT_FOUND]`、`[SPEC_MISSING]`、`[KEYWORDS_MISSING]`、`[PARAM_DROPPED]`、`[MOVE_TO_DESCRIPTION]`、`[SCENE_DROPPED]`。
+
+**Prompt 要点**
+
+- ROLE：目标市场母语 Listing 文案，证据优先，不写无法举证的话。
+- CONTEXT：`woocommerce.json`、locale、tone、forbidden_words、商品属性。
+- INPUT：Product Brief 字段；缺字段拒答。
+- OUTPUT：固定 JSON Schema，不增删章节。
+- SELF-CHECK：标题字符、参数溯源、场景白名单、禁用词、无 `TODO`。
+
+**失败与重试**
+
+- 商品不存在 → `[PRODUCT_NOT_FOUND]`。
+- `spec_table` 为空 → `[SPEC_MISSING]`。
+- lint / compliance 失败 → 重写 1 次；仍失败则子任务 `failed`。
+- WooCommerce 读取失败 → 透传 provider 错误，不生成内容。
+
+**验收映射**
+
+对应 P1-06、P1-14、P1-15、P1-16、P1-17、P1-19、P1-20；VOC 额外对应 P1-05、P1-13、P1-18。
 
 ### 7.2 二期：WooCommerce 内容发布
 
@@ -656,7 +834,8 @@ return [
 | `app/Agent/Team/Compliance/ComplianceGuard.php` | 文本与媒体合规检查 |
 | `resources/specs/platforms/woocommerce.json` | 平台输出规范 |
 | `resources/samples/team/*` | 回归样本与预期结果 |
-| `app/Agent/Tools/Team/*.php` | 抓取、保存产物、发布、审批等工具 |
+| `app/Agent/Tools/Team/*.php` | 抓取、抽取、统计、Brief、Listing、Lint、合规、保存产物等工具 |
+| `app/Agent/Team/DTO/ReviewItem.php`、`ReviewBatch.php`、`ListingDraft.php` | 结构化输入输出 |
 | `app/Agent/Integrations/MediaGenerator.php`、`ArkMediaGenerator.php` | 媒体生成接口与默认实现 |
 | `app/Agent/Integrations/ContentPublisher.php`、`WooCommercePublisher.php` | 发布接口与 WooCommerce 实现 |
 | `app/Agent/Integrations/RedditClient.php` | 三期 Reddit 客户端 |
@@ -670,6 +849,9 @@ return [
 | `app/Agent/LLMClient.php` | 支持按调用指定模型 |
 | `app/Agent/ReactAgent.php` / `ReactLoop.php` | 透传模型参数 |
 | `app/Providers/AppServiceProvider.php` | 注册团队 Agent、工具与适配器 |
+| `app/Agent/Integrations/WooCommerceProvider.php` | 一期扩展 `mapProduct` 输出 short_description / attributes / images / tags 等；二期增加发布能力 |
+| `app/Agent/Tools/GetProductDetailsTool.php` | 复用并透传新增商品字段 |
+| `app/Agent/Tools/SearchProductTool.php` | 搜索结果裁剪为摘要字段，避免新增详情字段撑大模型上下文 |
 | `app/Agent/Integrations/FeishuBot.php` | 新增团队入口、状态查询、取消与审批回调，并同步 `HELP_TEXT` |
 | `app/Agent/AssistantMenu.php` | 增加「内容矩阵」入口按钮 |
 | `app/Agent/Integrations/FeishuClient.php` | 增加卡片更新、图片/文件上传与发送 |
