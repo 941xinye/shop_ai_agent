@@ -187,6 +187,12 @@ class WooCommerceProvider implements StoreProviderInterface
     /**
      * WooCommerce product -> 统一格式。
      *
+     * 除原有列表/详情字段外，补齐内容生成（VOC / GEO）需要的结构化字段：
+     * - 描述同时保留原始 HTML 与纯文本，避免 strip_tags 后丢失段落；
+     * - attributes / variations 用于组装参数表；
+     * - images 保留完整图库，image_url 继续指向首图；
+     * - tags / type / permalink / 尺寸重量 / 评分销量用于关键词与文案上下文。
+     *
      * @param  array<string, mixed>  $raw
      * @return array<string, mixed>
      */
@@ -194,22 +200,177 @@ class WooCommerceProvider implements StoreProviderInterface
     {
         $stock = 0;
         if (($raw['stock_status'] ?? '') === 'in_stock') {
-            $stock = $raw['stock_quantity'] ?? 999; // 不追踪库存时给个默认值
+            $stock = (int) ($raw['stock_quantity'] ?? 999); // 不追踪库存时给个默认值
         }
 
-        $imageUrl = $raw['images'][0]['src'] ?? null;
+        $images = $this->mapImages($raw['images'] ?? []);
+        $descriptionHtml = (string) ($raw['description'] ?? '');
+        $shortDescriptionHtml = (string) ($raw['short_description'] ?? '');
+        $descriptionText = $this->plainText($descriptionHtml);
+        $shortDescriptionText = $this->plainText($shortDescriptionHtml);
 
         return [
             'id' => (string) $raw['id'],
-            'sku' => $raw['sku'] ?? '',
-            'name' => $raw['name'] ?? '',
+            'sku' => (string) ($raw['sku'] ?? ''),
+            'name' => (string) ($raw['name'] ?? ''),
+            'type' => (string) ($raw['type'] ?? 'simple'),
+            'status' => (string) ($raw['status'] ?? ''),
+            'permalink' => (string) ($raw['permalink'] ?? ''),
             'category' => implode(', ', array_column($raw['categories'] ?? [], 'name')),
+            'tags' => $this->mapTags($raw['tags'] ?? []),
             'price' => (float) ($raw['price'] ?? 0),
-            'currency' => $raw['currency'] ?? 'USD',
+            'regular_price' => (string) ($raw['regular_price'] ?? ''),
+            'sale_price' => (string) ($raw['sale_price'] ?? ''),
+            'on_sale' => (bool) ($raw['on_sale'] ?? false),
+            'currency' => (string) ($raw['currency'] ?? 'USD'),
             'stock' => $stock,
-            'description' => strip_tags($raw['description'] ?? $raw['short_description'] ?? ''),
-            'image_url' => $imageUrl,
+            'stock_status' => (string) ($raw['stock_status'] ?? ''),
+            'manage_stock' => (bool) ($raw['manage_stock'] ?? false),
+            'backorders' => (string) ($raw['backorders'] ?? ''),
+            // 保留原有 description 语义：正文为空时回退到短描述；同时提供显式字段供 GEO 使用。
+            'description' => $descriptionText !== '' ? $descriptionText : $shortDescriptionText,
+            // 原始 HTML 仅用于内容解析；发布前必须按白名单过滤。
+            'description_html' => $descriptionHtml,
+            'description_text' => $descriptionText,
+            'short_description' => $shortDescriptionText,
+            'short_description_html' => $shortDescriptionHtml,
+            'attributes' => $this->mapAttributes($raw['attributes'] ?? []),
+            'variations' => $this->mapIds($raw['variations'] ?? []),
+            'images' => $images,
+            'image_url' => $images[0]['src'] ?? null,
+            'weight' => (string) ($raw['weight'] ?? ''),
+            'dimensions' => [
+                'length' => (string) ($raw['dimensions']['length'] ?? ''),
+                'width' => (string) ($raw['dimensions']['width'] ?? ''),
+                'height' => (string) ($raw['dimensions']['height'] ?? ''),
+            ],
+            'average_rating' => (float) ($raw['average_rating'] ?? 0),
+            'rating_count' => (int) ($raw['rating_count'] ?? 0),
+            'total_sales' => (int) ($raw['total_sales'] ?? 0),
+            'purchase_note' => $this->plainText((string) ($raw['purchase_note'] ?? '')),
+            'date_created' => $raw['date_created'] ?? null,
+            'date_modified' => $raw['date_modified'] ?? null,
         ];
+    }
+
+    /**
+     * 把 HTML 转为适合模型阅读的纯文本。
+     *
+     * 先移除 script/style 内容（strip_tags 会保留标签内文本），
+     * 再把块级标签替换为空格，避免相邻段落粘连；最后解码实体并压缩空白。
+     */
+    private function plainText(string $html): string
+    {
+        $text = preg_replace('/<(script|style)\b[^>]*>.*?<\/\1>/is', ' ', $html) ?? $html;
+        $text = preg_replace('/<br\s*\/?>/i', ' ', $text) ?? $text;
+        $text = preg_replace('/<\/(p|li|h[1-6]|div|td|th)>/i', ' ', $text) ?? $text;
+        $text = html_entity_decode(strip_tags($text), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = preg_replace('/\s+/u', ' ', $text) ?? $text;
+
+        return trim($text);
+    }
+
+    /**
+     * WooCommerce images -> 统一图库结构；过滤空地址并保留首图供 image_url 使用。
+     *
+     * @param  array<int, array<string, mixed>>  $images
+     * @return array<int, array{id:int, src:string, alt:string, name:string}>
+     */
+    private function mapImages(array $images): array
+    {
+        $mapped = [];
+
+        foreach ($images as $image) {
+            $src = trim((string) ($image['src'] ?? ''));
+            if ($src === '') {
+                continue;
+            }
+
+            $mapped[] = [
+                'id' => (int) ($image['id'] ?? 0),
+                'src' => $src,
+                'alt' => (string) ($image['alt'] ?? ''),
+                'name' => (string) ($image['name'] ?? ''),
+            ];
+        }
+
+        return $mapped;
+    }
+
+    /**
+     * WooCommerce attributes -> 参数表可用结构。
+     *
+     * @param  array<int, array<string, mixed>>  $attributes
+     * @return array<int, array{id:int, name:string, options:array<int, string>, visible:bool, variation:bool}>
+     */
+    private function mapAttributes(array $attributes): array
+    {
+        $mapped = [];
+
+        foreach ($attributes as $attribute) {
+            $name = trim((string) ($attribute['name'] ?? ''));
+            if ($name === '') {
+                continue;
+            }
+
+            $options = [];
+            foreach ((array) ($attribute['options'] ?? []) as $option) {
+                $option = trim((string) $option);
+                if ($option !== '') {
+                    $options[] = $option;
+                }
+            }
+
+            $mapped[] = [
+                'id' => (int) ($attribute['id'] ?? 0),
+                'name' => $name,
+                'options' => array_values(array_unique($options)),
+                'visible' => (bool) ($attribute['visible'] ?? true),
+                'variation' => (bool) ($attribute['variation'] ?? false),
+            ];
+        }
+
+        return $mapped;
+    }
+
+    /**
+     * WooCommerce tags -> 去重后的标签名列表，供关键词分类使用。
+     *
+     * @param  array<int, array<string, mixed>>  $tags
+     * @return array<int, string>
+     */
+    private function mapTags(array $tags): array
+    {
+        $names = [];
+
+        foreach ($tags as $tag) {
+            $name = trim((string) ($tag['name'] ?? ''));
+            if ($name !== '') {
+                $names[] = $name;
+            }
+        }
+
+        return array_values(array_unique($names));
+    }
+
+    /**
+     * 过滤非正数 ID（如 variations 中的空值），并统一转为整数。
+     *
+     * @param  array<int, mixed>  $ids
+     * @return array<int, int>
+     */
+    private function mapIds(array $ids): array
+    {
+        $mapped = [];
+
+        foreach ($ids as $id) {
+            $id = (int) $id;
+            if ($id > 0) {
+                $mapped[] = $id;
+            }
+        }
+
+        return array_values(array_unique($mapped));
     }
 
     /**

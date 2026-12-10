@@ -91,11 +91,20 @@ class SearchProductTool implements ContextAwareToolInterface, ToolInterface
             return ['keyword' => $keyword, 'count' => 0, 'products' => [], 'message' => '没有找到相关商品'];
         }
 
-        // 剥离内部检索用的 keywords 字段，避免暴露给模型/用户
+        // 只保留搜索结果展示需要的摘要字段：
+        // provider 的商品详情还包含 description/attributes/images 等大字段，
+        // 直接返回会撑大模型上下文；完整字段由 get_product_details 按需获取。
         $products = array_map(function (array $p): array {
-            unset($p['keywords']);
-
-            return $p;
+            return [
+                'id' => (string) ($p['id'] ?? ''),
+                'sku' => (string) ($p['sku'] ?? ''),
+                'name' => (string) ($p['name'] ?? ''),
+                'category' => (string) ($p['category'] ?? ''),
+                'price' => (float) ($p['price'] ?? 0),
+                'currency' => (string) ($p['currency'] ?? 'USD'),
+                'stock' => (int) ($p['stock'] ?? 0),
+                'image_url' => $p['image_url'] ?? null,
+            ];
         }, $products);
 
         return ['keyword' => $keyword, 'count' => count($products), 'products' => $products];
