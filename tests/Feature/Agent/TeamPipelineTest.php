@@ -7,6 +7,7 @@ use App\Agent\LLMClient;
 use App\Agent\SiteClone\SafeUrlFetcher;
 use App\Agent\Team\ContentTasks;
 use App\Agent\Team\ReviewSource;
+use App\Agent\Team\ReviewStats;
 use App\Agent\Team\TeamLeadAgent;
 use App\Jobs\NotifyContentStep;
 use App\Jobs\RefreshTeamCard;
@@ -18,6 +19,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Tests\Fixtures\Team\Listing;
 use Tests\TestCase;
 
 class TeamPipelineTest extends TestCase
@@ -54,7 +56,7 @@ class TeamPipelineTest extends TestCase
     public function test_parallel_branches_join_once_save_artifacts_and_update_card(): void
     {
         $llm = $this->mock(LLMClient::class);
-        foreach (['planner' => ['steps' => TeamLeadAgent::PARALLEL], 'reviewer' => self::VOC, 'writer' => ['title' => '指南', 'body' => '重量为 50g']] as $model => $result) {
+        foreach (['planner' => ['steps' => TeamLeadAgent::PARALLEL], 'reviewer' => self::VOC, 'writer' => Listing::draft('Watch 指南', '重量为 50g')] as $model => $result) {
             $llm->shouldReceive('chatStructured')->once()->with(\Mockery::any(), \Mockery::any(), $model)->ordered()->andReturn($result);
         }
         Http::fake(['shop.test/*' => Http::response([['id' => 77, 'name' => 'Watch', 'sku' => '001', 'attributes' => [['name' => '重量', 'options' => ['50g']]]]])]);
@@ -80,12 +82,18 @@ class TeamPipelineTest extends TestCase
         $this->runJob($geo);
         $this->runJob(Queue::pushed(NotifyContentStep::class)->last());
         $this->assertDatabaseHas('team_tasks', ['status' => 'succeeded', 'card_message_id' => 'card']);
-        $this->assertDatabaseCount('team_artifacts', 11);
+        $this->assertDatabaseCount('team_artifacts', 12);
         Http::assertSentCount(1);
         foreach (DB::table('team_artifacts')->get() as $file) {
             $this->assertSame(json_decode($file->meta_json, true)['sha256'], hash('sha256', Storage::disk('team')->get($file->path)));
         }
         Storage::disk('team')->assertExists($task->task_no.'/geo/content.md');
+        $content = Storage::disk('team')->json($task->task_no.'/geo/content.json');
+        $this->assertCount(3, $content['titles']);
+        $this->assertSame($content['titles'][0], $content['selected_title']);
+        $this->assertStringContainsString('<th>重量</th><td>50g</td>', $content['description_html']);
+        $this->assertStringNotContainsString('无命中', $content['description_html']);
+        $this->assertSame(['Watch 选购建议'], $content['keywords']['long_tail']);
     }
 
     public function test_invalid_plans_fall_back_and_serial_plan_stays_serial(): void
@@ -196,6 +204,63 @@ class TeamPipelineTest extends TestCase
         $source->fetch('https://example.com/reviews', fn () => true);
     }
 
+    public function test_listing_rewrite_is_bounded_and_cannot_pass_an_unsafe_draft(): void
+    {
+        config(['team.planning' => false]);
+        $task = $this->createTask();
+        Http::fake(['shop.test/*' => Http::response([['id' => 7, 'sku' => '001', 'name' => 'Watch', 'attributes' => [['name' => '重量', 'options' => ['50g']]]]])]);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->times(3)->andReturn(self::VOC,
+            Listing::draft('Watch Free Shipping', '正文'),
+            Listing::draft('Watch', '保证治愈'));
+        foreach (['voc', 'geo'] as $agent) {
+            $this->runJob(new RunContentStep($task->id, $agent));
+        }
+        $this->assertDatabaseHas('team_tasks', ['status' => 'failed']);
+        $this->assertStringContainsString('SENSITIVE', DB::table('team_tasks')->value('error'));
+        Storage::disk('team')->assertMissing($task->task_no.'/geo/content.md');
+    }
+
+    public function test_valid_rewrite_saves_audit_results_and_preserves_numeric_checks(): void
+    {
+        config(['team.planning' => false]);
+        $task = $this->createTask();
+        Http::fake(['shop.test/*' => Http::response([['id' => 7, 'sku' => '001', 'name' => 'Watch', 'attributes' => [['name' => '重量', 'options' => ['50g']]]]])]);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->times(3)->andReturn(self::VOC,
+            Listing::draft('Watch '.str_repeat('长', 70), '正文'),
+            Listing::draft('Watch 指南', '重量为 50g'));
+        foreach (['voc', 'geo'] as $agent) {
+            $this->runJob(new RunContentStep($task->id, $agent));
+        }
+        $this->assertDatabaseHas('team_tasks', ['status' => 'succeeded']);
+        $path = $task->task_no.'/geo/';
+        $report = Storage::disk('team')->json($path.'lint_report.json');
+        $this->assertContains('TITLE_TOO_LONG', $report['attempts'][0]['errors']);
+        $this->assertSame(8, $report['attempts'][1]['title_length']);
+        $this->assertSame('无命中', Storage::disk('team')->json($path.'content.json')['compliance_scan']['result']);
+    }
+
+    public function test_voc_redacts_before_persistence_and_model_and_metrics_are_reproducible(): void
+    {
+        config(['team.planning' => false]);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->once()->andReturnUsing(function ($messages) {
+            $this->assertStringNotContainsString('private@example.org', json_encode($messages));
+
+            return self::VOC + ['metrics' => ['review_count' => 999]];
+        });
+        app(ContentTasks::class)->handleText("内容矩阵 demo 001\n1/5 太贵 private@example.org\n太重\n太慢", 's', 'chat', 'user', 'msg');
+        $task = DB::table('team_tasks')->first();
+        $this->assertStringNotContainsString('private@example.org', $task->reviews);
+        $this->runJob(new RunContentStep($task->id, 'voc'));
+        $folder = $task->task_no.'/voc/';
+        $disk = Storage::disk('team');
+        $rows = $disk->json($folder.'reviews.normalized.json');
+        $metrics = $disk->json($folder.'metrics.json');
+        $this->assertEquals(ReviewStats::compute($rows), $metrics);
+        $this->assertSame(3, $metrics['review_count']);
+        $this->assertEquals($metrics, $disk->json($folder.'report.json')['metrics']);
+        $this->assertStringContainsString('[LOW_SAMPLE]', $disk->get($folder.'report.md'));
+    }
+
     public function test_signed_url_is_only_used_for_fetch_and_not_in_prompts_or_artifacts(): void
     {
         config(['team.planning' => false]);
@@ -209,7 +274,7 @@ class TeamPipelineTest extends TestCase
             $this->assertStringNotContainsString('PRIVATE', json_encode($messages));
             $this->assertStringNotContainsString('example.com', json_encode($messages));
 
-            return $model === 'reviewer' ? self::VOC : ['title' => '指南', 'body' => '商品介绍'];
+            return $model === 'reviewer' ? self::VOC : Listing::draft('Watch 指南', '商品介绍');
         });
         Http::fake(['shop.test/*' => Http::response([['id' => 7, 'sku' => '001', 'name' => 'Watch', 'attributes' => [['name' => '重量', 'options' => ['50g']]]]])]);
         app(ContentTasks::class)->handleText('内容矩阵 demo 001 https://example.com/reviews?signature=PRIVATE#PRIVATE', 's', 'chat', 'user', 'msg');
@@ -305,8 +370,8 @@ class TeamPipelineTest extends TestCase
             $source->fetch('https://example.com/go', fn () => true);
             $this->fail('Expected robots rejection');
         } catch (\DomainException $e) {
-            $this->assertStringContainsString('robots.txt',$e->getMessage());
+            $this->assertStringContainsString('robots.txt', $e->getMessage());
         }
-        $this->assertNotContains('/private',$requests);
+        $this->assertNotContains('/private', $requests);
     }
 }

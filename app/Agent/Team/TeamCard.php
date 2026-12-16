@@ -55,10 +55,22 @@ class TeamCard
             $prefix = $step->step_no ? $step->step_no.'. ' : '';
             $lines[] = $prefix.$names[$step->agent].' · '.$labels[$step->status].($deps ? '（依赖步骤 '.implode('、', $deps).'）' : '');
             $data = json_decode($step->output_json ?? '{}', true);
+            if (isset($data['metrics'])) {
+                $details[] = ReviewStats::summary($data['metrics']);
+            }
             foreach ($data['issues'] ?? [] as $item) {
                 $details[] = $item['pain'].' — 「'.$item['quote'].'」';
             }
             if (isset($data['draft'])) {
+                foreach ($data['titles'] ?? [] as $index => $candidate) {
+                    $details[] = '标题 '.($index + 1).'（'.mb_strlen($candidate).' 字符）'.$candidate;
+                }
+                if (! empty($data['brief']['missing_fields'])) {
+                    $details[] = '简报缺项，暂不可供下游使用：'.implode('、', $data['brief']['missing_fields']);
+                }
+                if (isset($data['compliance_scan'])) {
+                    $details[] = '标题 '.mb_strlen($data['title']).' 字符 · 基础扫描'.$data['compliance_scan']['result'].'，需人工审核';
+                }
                 $details[] = "草稿 · 待人工审核，未发布\n".$data['draft'];
             }
         }

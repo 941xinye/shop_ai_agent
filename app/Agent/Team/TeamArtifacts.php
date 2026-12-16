@@ -13,17 +13,18 @@ class TeamArtifacts
             'lead' => ['plan.json' => $result],
             'product' => ['product.json' => $result],
             'voc' => [
-                'report.md' => implode("\n\n", array_map(fn ($i) => "## {$i['pain']}\n\n> {$i['quote']}\n\n评论 #{$i['review_id']}", $result['issues'])),
+                'report.md' => ReviewStats::report($result),
                 'report.json' => array_diff_key($result, ['reviews' => true]),
-                'reviews.normalized.json' => array_map(fn ($n, $text) => ['review_id' => $n + 1, 'text' => $text], array_keys($result['reviews']), $result['reviews']),
-                'metrics.json' => array_intersect_key($result, ['review_count' => true, 'evidence_count' => true]),
+                'reviews.normalized.json' => $result['reviews'],
+                'metrics.json' => $result['metrics'],
                 'evidence.json' => ['source' => $result['source'], 'issues' => $result['issues']],
             ],
             'geo' => [
                 'content.md' => $result['draft'],
-                'content.json' => array_intersect_key($result, array_flip(['title', 'body', 'specs', 'source'])),
-                'product_brief.json' => $result['product'] + ['locale' => $task->locale, 'version' => '1A'],
-                'qa_checklist.json' => ['numeric_specs' => 'passed', 'editorial_review' => 'pending', 'compliance' => 'pending'],
+                'content.json' => array_intersect_key($result, array_flip(['brief_version', 'titles', 'selected_title', 'short_description', 'description_html', 'keywords', 'brands', 'scenes', 'title', 'body', 'specs', 'source', 'lint', 'compliance_scan'])),
+                'lint_report.json' => $result['lint'],
+                'product_brief.json' => $result['brief'],
+                'qa_checklist.json' => ['numeric_specs' => 'passed', 'editorial_review' => 'pending', 'listing_lint' => 'passed', 'basic_scan' => $result['compliance_scan'], 'configured_brand_and_usage_rules' => 'passed', 'downstream_ready' => $result['brief']['ready_for_downstream']],
             ],
         };
         $disk = Storage::disk('team');
@@ -64,7 +65,7 @@ class TeamArtifacts
                     return;
                 }
                 foreach ($disk->files($row->task_no.'/'.$row->agent) as $path) {
-                    if (! preg_match('/^(?:plan\.json|product\.json|report\.(?:md|json)|reviews\.normalized\.json|metrics\.json|evidence\.json|content\.(?:md|json)|product_brief\.json|qa_checklist\.json)(?:\.part)?$/D', basename($path))) {
+                    if (! preg_match('/^(?:plan\.json|product\.json|report\.(?:md|json)|reviews\.normalized\.json|metrics\.json|evidence\.json|content\.(?:md|json)|product_brief\.json|lint_report\.json|qa_checklist\.json)(?:\.part)?$/D', basename($path))) {
                         continue;
                     }
                     if (! DB::table('team_artifacts')->where('path', $path)->exists()) {

@@ -4,6 +4,8 @@ namespace App\Agent\Team;
 
 use App\Agent\Integrations\StoreRegistry;
 use App\Agent\LLMClient;
+use App\Agent\Team\Compliance\ComplianceGuard;
+use App\Agent\Team\Contracts\ProductBrief;
 use DomainException;
 use Illuminate\Http\Client\ConnectionException;
 
@@ -20,8 +22,13 @@ class ContentWriter
         if (! $active()) {
             return [];
         }
-        $lines = array_values(array_unique(array_filter(array_map('trim', preg_split('/\R/u', $reviews)), fn ($line) => $line !== '')));
-        $result = $this->generate('voc', ['reviews' => $lines], [
+        $rows = ReviewStats::normalize($reviews);
+        if (! $rows) {
+            throw new DomainException('[NO_REVIEWS] 请补充有效评论。');
+        }
+        $lines = array_column($rows, 'text');
+        $result = $this->generate('voc', ['reviews' => $rows, 'metrics' => ReviewStats::compute($rows)], [
+            'attributions' => ReviewStats::attributionSchema(),
             'issues' => [
                 'type' => 'array',
                 'items' => [
@@ -31,6 +38,8 @@ class ContentWriter
                 ],
             ],
         ]);
+        $rows = ReviewStats::attribute($rows, $result['attributions'] ?? []);
+        $metrics = ReviewStats::compute($rows);
         $issues = [];
         $used = [];
         foreach (is_array($result['issues'] ?? null) ? $result['issues'] : [] as $item) {
@@ -39,9 +48,10 @@ class ContentWriter
             if (! is_string($pain) || ! is_string($quote) || mb_strlen($pain) > 120 || mb_strlen($quote) > 160) {
                 continue;
             }
+            $pain = ReviewStats::redact($pain);
             $key = mb_strtolower(preg_replace('/[^\pL\pN]/u', '', $pain));
             $quote = trim($quote);
-            if ($key === '' || isset($issues[$key]) || mb_strlen(preg_replace('/[^\pL\pN]/u', '', $quote)) < 2) {
+            if ($key === '' || isset($issues[$key]) || mb_strlen(preg_replace('/[^\pL\pN]/u', '', str_replace('[REDACTED]', '', $quote))) < 2) {
                 continue;
             }
             foreach ($issues as $issue) {
@@ -64,7 +74,7 @@ class ContentWriter
             throw new DomainException('[INPUT_MISSING] 请每行粘贴一条评论，至少三条，需能提取三个不同痛点及独立原文证据。');
         }
 
-        return ['issues' => array_values($issues), 'review_count' => count($lines), 'evidence_count' => count($used), 'reviews' => $lines, 'source' => $url];
+        return ['issues' => array_values($issues), 'review_count' => count($lines), 'evidence_count' => count($used), 'reviews' => $rows, 'source' => $url, 'metrics' => $metrics];
     }
 
     public function product(object $task): array
@@ -108,25 +118,55 @@ class ContentWriter
         if (! $active()) {
             return [];
         }
-        $result = $this->generate('geo', [
-            'locale' => $task->locale,
-            'name' => $product['name'],
-            'specs' => $specs,
-            'voc' => $voc,
-        ], ['title' => ['type' => 'string'], 'body' => ['type' => 'string']]);
-        foreach (['title' => 180, 'body' => 2800] as $key => $limit) {
-            if (! is_string($result[$key] ?? null) || trim($result[$key]) === '' || mb_strlen($result[$key]) > $limit) {
-                throw new DomainException('草稿为空或超长，请重新提交。');
-            }
+        $site = $this->stores->find($task->store_name);
+        if (($site['driver'] ?? null) !== 'woocommerce') {
+            throw new DomainException('站点已变更，请重新提交。');
         }
-        SpecConsistency::verify($result['title']."\n".$result['body'], $specs, $product['name']);
+        $brief = ProductBrief::build($product, $site, $voc['issues'], $task->locale);
+        $facts = implode("\n", [$brief['product_name'], ...$specs, $brief['package_content'], $brief['warranty']]);
+        $factErrors = array_merge(ComplianceGuard::scan($facts, $brief['forbidden_words'])['errors'],
+            ComplianceGuard::checkReferences($facts, $brief['authorized_brands'], $brief['usage_scope_confirmed'], $brief));
+        if ($factErrors) {
+            throw new DomainException('[INPUT_REVIEW] 请核实商品资料：'.implode(', ', array_unique($factErrors)));
+        }
+        $input = ['locale' => $task->locale, 'name' => $product['name'], 'specs' => $specs, 'voc' => $voc,
+            'forbidden_words' => $brief['forbidden_words'], 'usage_scope_confirmed' => $brief['usage_scope_confirmed'],
+            'authorized_brands' => $brief['authorized_brands']];
+        $lint = ['attempts' => []];
+        for ($attempt = 1; $attempt <= 2; $attempt++) {
+            if (! $active()) {
+                return [];
+            }
+            $raw = $this->generate('geo', $input, ListingDraft::fields());
+            try {
+                [$result,$check] = ListingDraft::validate($raw, $brief);
+            } catch (DomainException $e) {
+                if (str_starts_with($e->getMessage(), '[PARAM_DROPPED]')) {
+                    throw $e;
+                }
+                $check = ['errors' => [$e->getMessage()]];
+            }
+            $lint['attempts'][] = $check;
+            if (! $check['errors']) {
+                break;
+            }
+            if ($attempt === 2) {
+                throw new DomainException('[QA_FAILED] 改写后仍未通过检查：'.implode(', ', $check['errors']));
+            }
+            $input['previous_errors'] = $check['errors'];
+        }
+        $brief['keyword_classified'] = $result['keywords'];
+        unset($brief['monitored_brands'],$brief['monitored_scenes']);
+        $result['brief_version'] = $brief['brief_version'];
+        $result['selected_title'] = $result['title'] = $result['titles'][0];
+        $result['description_html'] = ListingDraft::html($result, $brief);
         $source = $task->store_name.' / SKU '.$task->sku.' / '.$product['permalink'];
-        $draft = $result['title']."\n\n".$result['body']."\n\n".implode("\n", $specs)."\n来源：".$source;
+        $draft = $result['title']."\n\n".$result['short_description']."\n\n".$result['body']."\n\n".implode("\n", $specs)."\n来源：".$source;
         if (strlen($draft) > 14500) {
             throw new DomainException('商品资料超出消息长度限制，请精简属性后重新提交。');
         }
 
-        return compact('draft', 'specs', 'source', 'product') + array_intersect_key($result, ['title' => true, 'body' => true]);
+        return compact('draft', 'specs', 'source', 'product', 'lint', 'brief') + $result;
     }
 
     private function generate(string $agent, array $input, array $properties): array

@@ -18,14 +18,14 @@
 - 评论会入库并提交到所配置的模型，结果发回原聊天。群聊中的其他成员可见，使用前请去除个人信息。
 - VOC 对非空评论行去重并编号，记录评论数、引用数和来源编号。要求三个不同痛点，各自引用不同评论中的至少两个有效字符，拒绝相互包含的片段。逐字匹配不能判断语义是否准确。
 - GEO 在交付前检查标题和正文中的阿拉伯数字，排除完整商品名，按公开属性值核对常见质量、长度、体积和电气单位。显式使用属性名时还核对该字段的首个数值。无法核实的数值返回 `[PARAM_DROPPED]`。缺少公开参数或证据返回 `[INPUT_MISSING]`。中文数字、同义字段和功效描述仍需人工审核。
-- 运行 `php vendor/bin/phpunit --filter TeamPipelineTest` 复查规划、并行依赖、产物、卡片及抓取。用 `php vendor/bin/phpunit --filter ContentTasksTest` 复查两步兼容路径。已在独立 SQLite 数据库用两个常驻队列进程和模拟接口验证并行分支各领取一次、生成一份草稿、登记 11 个文件，未连接真实模型、飞书及店铺。
+- 运行 `php vendor/bin/phpunit --filter TeamPipelineTest` 复查规划、并行依赖、产物、卡片及抓取。用 `php vendor/bin/phpunit --filter ContentTasksTest` 复查两步兼容路径。已在独立 SQLite 数据库用两个常驻队列进程和模拟接口验证并行分支各领取一次、生成一份草稿、当时的 1A 版本登记 11 个文件。
 
 ### 规划、执行和文件
 
 - `lead` 只接收站点、SKU、语言、来源类型及输入长度，规划时不发送评论正文。允许 2～3 个业务步骤，每个角色只出现一次。通常 VOC 和只读商品查询并行，GEO 等待两者完成。也可安排串行依赖，或省略独立商品步骤，由 GEO 自行查商品。未知角色、非法依赖或模型异常回退到三步并行计划。计划及是否回退见 `team_tasks.plan_json`。
 - `TEAM_LEAD_MODEL`、`TEAM_VOC_MODEL`、`TEAM_GEO_MODEL` 使用同一模型网关，留空回退到 `LLM_MODEL`。可用 `TEAM_PLANNING=false` 保留固定两步流程，已创建的任务沿用入库的依赖。
 - 卡片默认开启。接单后优先更新原卡片，更新失败时另发一张并保存新消息 ID。查询按当前状态单独回复。可用 `TEAM_CARDS=false` 切回文本。卡片内的产物路径是服务器相对路径，不是公开下载链接。
-- `storage/app/team/{任务号}/` 保存 lead 计划、可选 product 快照、VOC 报告和原文证据、GEO 草稿及初版参数简报。文件相对路径、字节数和 SHA-256 登记在 `team_artifacts`。目录含评论原文，不要映射到 Web 根目录。多节点部署需要共享该目录和缓存锁。
+- `storage/app/team/{任务号}/` 保存 lead 计划、可选 product 快照、VOC 报告和原文证据、GEO 草稿及商品简报。文件相对路径、字节数和 SHA-256 登记在 `team_artifacts`。目录含评论原文，不要映射到 Web 根目录。多节点部署需要共享该目录和缓存锁。
 
 ### 失败恢复和消息投递
 
@@ -37,7 +37,16 @@
 - `TEAM_QUEUE` 默认为 `team`。调度器每分钟执行 `php artisan team:recover`，补派等待至少 5 分钟且前置条件满足的步骤。运行超过 10 分钟的步骤标为失败，需人工重新提交，以免自动重复计费。
 - 每个步骤的通知单独领取，最多尝试 3 次，常规退避 15 秒和 60 秒。滞留 5 分钟的待发或发送中通知由调度器检查。查询 `team_subtasks.notification_status`、`notification_attempts`、`notification_error` 排查。错误记录异常类型。飞书已接收但本地未确认时重试可能重复送达。通知失败不重跑模型，可用任务状态指令取回草稿。
 
-1B 仍需实现完整评论归因、Product Brief 契约、ListingLint 和合规检查。当前检查清单明确保留人工审核与合规待处理状态。
+### 1B 评论归因与 WooCommerce 审核草稿
+
+- 评论入库前过滤粘贴文本中的常见邮箱、电话、带标签的姓名、地址及订单号。抓取结果在模型调用前执行相同过滤。规则不能识别所有个人信息，请继续使用已脱敏的评论。
+- ReviewStats 对规范化行去重，最多保留 200 条。支持行首 `1/5`、`5 星`、`3 stars` 等明确标注。差评率取 1～2 星条数除以有评分的条数，无评分时均分和差评率为空。少于 20 条显示 `[LOW_SAMPLE]`。每条评论在每个匹配类别计一次，可匹配多个类别。Top 关键词仅统计已配置的问题短语，不代表全部文本的词频。缺少完整可修复性标注时不计算可修复率。以 `reviews.normalized.json` 为输入调用 `ReviewStats::compute` 可复算 `metrics.json`。
+- 问题分类合并短语匹配与模型标注。模型标注须能用评论编号及原文片段核对。常见否定句会过滤，语义和可修复性仍需抽查。
+- GEO 输出三个不同标题（各限 70 字符）、短描述（300 字符）、正文（2800 字符）和主词、次词、长尾词。服务端转义文本并生成详情 HTML，参数表取自公开属性，包装和保修仅使用站点提供的资料。查看 `geo/content.json` 和 `geo/lint_report.json`，完整三步计划登记 12 个文件。
+- 标题检查商品名关键词、重复词、表情等。各文案字段检查数字、禁用词、品牌及使用场景。文案问题最多改写一次，参数核验失败直接阻断。模型声明的品牌和场景须在当前 SKU 的许可列表内。已配置的监测词和其他 SKU 的许可词也会在正文等字段中检查。未声明且未收录的品牌或场景仍可能漏检，发布前须人工复核。
+- Product Brief 1B.2 仅从不同的公开属性选取卖点。缺目标市场、已确认场景或不足四条独立属性时，仍可生成审核草稿，简报列明缺项。下游使用前调用 `ProductBrief::requireReady` 复核必填项和卖点依据。
+- 在 `config/services.php` 的 `services.store.sites` 对应站点配置目标市场 `target_market`、禁用词列表 `forbidden_words`、监测列表 `monitored_brands` 和 `monitored_scenes`。按 SKU 配置 `authorized_brands_by_sku` 和 `usage_scope_by_sku`，值为经确认的字符串列表。可选的 `package_content_by_sku`、`warranty_by_sku` 按 SKU 映射到文本。语言不代表市场。
+- 已分别验证飞书鉴权、WooCommerce 只读查询和真实模型生成。模型验证使用合成商品及评论。尚未在真实飞书群验收整条链路，未写入店铺。
 
 > 本文定义多 Agent Team 流水线的目标、角色、核心机制、数据模型、阶段计划与验收标准。
 > 当前已确认：一期只做 VOC + GEO 文本；内容发布先做 WooCommerce；Reddit / TikTok 采用人工审批后的半自动模式；图片/视频生成使用火山方舟，并通过适配器保持可替换。

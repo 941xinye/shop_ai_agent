@@ -67,7 +67,7 @@ class ContentTasks
                 $id = DB::table('team_tasks')->insertGetId([
                     'task_no' => $number, 'message_id' => $message, 'session_id' => $session, 'chat_id' => $chat,
                     'requester_id' => $user, 'store_name' => $store, 'locale' => $site['locale'] ?? 'en', 'sku' => $sku,
-                    'reviews' => ReviewSource::redactLinks($reviews),
+                    'reviews' => ReviewStats::redact(ReviewSource::redactLinks($reviews)),
                     'fetch_url' => ReviewSource::isUrl($reviews) ? Crypt::encryptString(explode('#', trim($reviews), 2)[0]) : null,
                     'created_at' => now(), 'updated_at' => now(),
                 ]);
@@ -98,10 +98,16 @@ class ContentTasks
         foreach ($steps as $step) {
             $lines[] = strtoupper($step->agent).' · '.$step->status;
             $output = json_decode($step->output_json ?? '{}', true);
+            if (isset($output['metrics'])) {
+                $lines[] = ReviewStats::summary($output['metrics']);
+            }
             foreach ($output['issues'] ?? [] as $issue) {
                 $lines[] = $issue['pain'].' — 「'.$issue['quote'].'」';
             }
             if (isset($output['draft'])) {
+                foreach ($output['titles'] ?? [] as $index => $candidate) {
+                    $lines[] = '标题 '.($index + 1).'（'.mb_strlen($candidate).' 字符）'.$candidate;
+                }
                 $lines[] = "待人工核对，未发布\n".$output['draft'];
             }
         }

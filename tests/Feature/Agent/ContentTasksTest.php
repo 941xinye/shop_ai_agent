@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Tests\Fixtures\Team\Listing;
 use Tests\TestCase;
 
 class ContentTasksTest extends TestCase
@@ -51,7 +52,7 @@ class ContentTasksTest extends TestCase
     public function test_queue_delivers_draft_and_only_owner_can_retrieve_it(): void
     {
         Queue::fake()->except([RunContentStep::class, NotifyContentStep::class]);
-        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->twice()->andReturn(self::VOC, ['title' => '选购', 'body' => '实测草稿']);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->twice()->andReturn(self::VOC, Listing::draft('Watch 选购', '实测草稿'));
         Http::fake(['shop.test/*' => Http::response([['id' => 22, 'name' => 'Watch', 'sku' => '001', 'attributes' => [['name' => '重量', 'options' => ['50g']]]]])]);
         $feishu = $this->mock(FeishuClient::class);
         // 同步执行时 GEO 已在 VOC 返回前完成，仅推送最终结果。
@@ -67,7 +68,7 @@ class ContentTasksTest extends TestCase
 
     public function test_only_verified_reviews_unlock_a_draft_for_the_exact_numeric_sku(): void
     {
-        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->twice()->andReturn(self::VOC, ['title' => '选购', 'body' => '正文']);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->twice()->andReturn(self::VOC, Listing::draft('Watch 选购', '正文'));
         Http::fake(['shop.test/*' => Http::response([['id' => 22, 'name' => 'Watch', 'sku' => '001', 'attributes' => [['name' => '重量', 'options' => ['50g']]]]])]);
         $this->message(self::COMMAND);
         $this->runStep('geo');
@@ -201,7 +202,7 @@ class ContentTasksTest extends TestCase
     public function test_fabricated_weight_blocks_delivery_and_notification_retry_does_not_repeat_generation(): void
     {
         $this->message(self::COMMAND);
-        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->twice()->andReturn(self::VOC, ['title' => 'Watch', 'body' => 'Weight: 900g']);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->twice()->andReturn(self::VOC, Listing::draft('Watch', 'Weight: 900g'));
         Http::fake(['shop.test/*' => Http::response([['id' => 22, 'name' => 'Watch', 'sku' => '001', 'attributes' => [['name' => 'Weight', 'options' => ['50g']]]]])]);
         $this->runStep('voc');
         $this->runStep('geo');
