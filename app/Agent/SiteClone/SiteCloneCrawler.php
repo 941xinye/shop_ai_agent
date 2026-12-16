@@ -36,6 +36,7 @@ class SiteCloneCrawler
             throw new SiteCloneException('首页返回 HTTP '.$home->status, 'home_unreachable');
         }
 
+        $this->requireStaticHome($home->body);
         $homeDetection = $this->detector->detect($home->finalUrl, $home->body);
         $candidates = [[
             'url' => $home->finalUrl,
@@ -180,20 +181,27 @@ class SiteCloneCrawler
             }
 
             try {
-                $page = $this->fetcher->fetch($url, $maxHtml);
+                $page = $this->fetcher->fetch($url, min($maxHtml, $maxBytes - $totalBytes));
             } catch (Throwable $e) {
                 $warnings[] = '页面抓取失败 '.$url.'：'.$e->getMessage();
 
                 continue;
             }
 
+            $totalBytes += $page->bytes;
             if (! $page->isSuccessful() || ! $page->isHtml()) {
                 $warnings[] = '页面无有效 HTML：'.$url;
 
                 continue;
             }
 
-            $totalBytes += $page->bytes;
+            if (($item['type'] ?? '') === 'home') {
+                $this->requireStaticHome($page->body);
+            } elseif ($this->isScriptShell($page->body)) {
+                $warnings[] = '跳过依赖 JavaScript 渲染的空页面：'.$url;
+
+                continue;
+            }
             $file = sprintf('pages/%02d-%s.html', $index + 1, $this->safeName((string) ($item['type'] ?? 'unknown')));
             file_put_contents($workDir.'/'.$file, $page->body);
 
@@ -236,18 +244,18 @@ class SiteCloneCrawler
             }
 
             try {
-                $resource = $this->fetcher->fetch($cssUrl, $maxAsset);
+                $resource = $this->fetcher->fetch($cssUrl, min($maxAsset, $maxBytes - $totalBytes));
             } catch (Throwable $e) {
                 $warnings[] = '样式抓取失败 '.$cssUrl.'：'.$e->getMessage();
 
                 continue;
             }
 
+            $totalBytes += $resource->bytes;
             if (! $resource->isSuccessful() || ! $resource->isCss()) {
                 continue;
             }
 
-            $totalBytes += $resource->bytes;
             $file = 'assets/css/'.sha1($cssUrl).'.css';
             file_put_contents($workDir.'/'.$file, $resource->body);
             $css[] = ['url' => $cssUrl, 'file' => $file, 'bytes' => $resource->bytes];
@@ -261,19 +269,24 @@ class SiteCloneCrawler
             }
 
             try {
-                $resource = $this->fetcher->fetch($imageUrl, $maxAsset);
+                $resource = $this->fetcher->fetch($imageUrl, min($maxAsset, $maxBytes - $totalBytes));
             } catch (Throwable $e) {
                 $warnings[] = '图片抓取失败 '.$imageUrl.'：'.$e->getMessage();
 
                 continue;
             }
 
+            $totalBytes += $resource->bytes;
             if (! $resource->isSuccessful() || ! str_starts_with($resource->contentType, 'image/')) {
                 continue;
             }
 
-            $totalBytes += $resource->bytes;
-            $extension = $this->imageExtension($imageUrl, $resource->contentType);
+            $extension = $this->imageExtension($resource->body);
+            if ($extension === null) {
+                $warnings[] = '已跳过无效或不支持的图片，仅支持 JPEG、PNG、GIF 和 WebP。';
+
+                continue;
+            }
             $file = 'assets/images/'.sha1($imageUrl).'.'.$extension;
             file_put_contents($workDir.'/'.$file, $resource->body);
             $images[] = ['url' => $imageUrl, 'file' => $file, 'bytes' => $resource->bytes];
@@ -300,6 +313,21 @@ class SiteCloneCrawler
         }
 
         $result = [];
+        if ($type === ResourceType::Image && stripos($html, 'data-') !== false) {
+            $dom = new \DOMDocument;
+            $dom->loadHTML('<?xml encoding="UTF-8">'.$html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+            foreach ((new \DOMXPath($dom))->query('//img/@data-src|//img/@data-lazy-src') as $attribute) {
+                $src = trim($attribute->nodeValue);
+                if ($src === '') {
+                    continue;
+                }
+                try {
+                    $result[] = $this->fetcher->normalizeUrl($src, $baseUrl);
+                } catch (SiteCloneException) {
+                    continue;
+                }
+            }
+        }
 
         foreach ($urls as $extracted) {
             if ($extracted->isMalformed()) {
@@ -446,19 +474,35 @@ class SiteCloneCrawler
         return preg_replace('/[^a-z0-9_-]+/i', '-', strtolower($name)) ?: 'page';
     }
 
-    private function imageExtension(string $url, string $contentType): string
+    private function imageExtension(string $body): ?string
     {
-        $allowed = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/gif' => 'gif', 'image/webp' => 'webp', 'image/svg+xml' => 'svg'];
-        $type = strtolower(trim(explode(';', $contentType)[0]));
+        $info = @getimagesizefromstring($body);
 
-        if (isset($allowed[$type])) {
-            return $allowed[$type];
+        return [IMAGETYPE_JPEG => 'jpg', IMAGETYPE_PNG => 'png', IMAGETYPE_GIF => 'gif', IMAGETYPE_WEBP => 'webp'][$info[2] ?? 0] ?? null;
+    }
+
+    private function requireStaticHome(string $html): void
+    {
+        if ($this->isScriptShell($html)) {
+            throw new SiteCloneException('首页仅返回 JavaScript 加载框架，无法提取静态内容。请提供已获授权的服务端渲染页面或静态导出地址。', 'dynamic_home');
         }
+    }
 
-        $path = strtolower((string) parse_url($url, PHP_URL_PATH));
-        $extension = pathinfo($path, PATHINFO_EXTENSION);
+    private function isScriptShell(string $html): bool
+    {
+        if (stripos($html, '<script') === false) {
+            return false;
+        }
+        $dom = new \DOMDocument;
+        $dom->loadHTML('<?xml encoding="UTF-8">'.$html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($dom);
+        foreach ($xpath->query('//script|//style|//noscript|//template|//head') as $hidden) {
+            $hidden->parentNode?->removeChild($hidden);
+        }
+        $text = html_entity_decode($dom->textContent);
 
-        return in_array($extension, ['jpg', 'jpeg', 'png', 'gif', 'webp'], true) ? $extension : 'jpg';
+        return ! $xpath->query('//body//a[@href]|//body//img[@src or @data-src or @data-lazy-src]|//body//form')->length
+            && preg_match('/^\s*(?:loading|加载中|正在加载)?[.…\s]*$/iu', $text) === 1;
     }
 
     private function ensureDirectory(string $dir): void

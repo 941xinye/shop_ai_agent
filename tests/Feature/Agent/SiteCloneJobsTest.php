@@ -12,20 +12,33 @@ use App\Jobs\CrawlSiteCloneJob;
 use App\Jobs\PackageSiteCloneJob;
 use App\Jobs\PreflightSiteCloneJob;
 use App\Models\SiteCloneRun;
+use GuzzleHttp\Client;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Symfony\Component\Process\Process;
+use Tests\Fixtures\SiteClone\VerifiesWordPress;
 use Tests\TestCase;
 
 class SiteCloneJobsTest extends TestCase
 {
     use RefreshDatabase;
+    use VerifiesWordPress;
 
     /** @var array<string, array{status: int, headers: array<string, string>, body: string}> */
     private array $pages = [];
+
+    private ?Process $source = null;
+
+    protected function tearDown(): void
+    {
+        $this->source?->stop();
+        parent::tearDown();
+    }
 
     protected function setUp(): void
     {
@@ -56,6 +69,14 @@ class SiteCloneJobsTest extends TestCase
             transport: function (array $request): array {
                 $url = (string) $request['url'];
 
+                if ($this->source) {
+                    $response = (new Client)->get('http://127.0.0.1:19875/'.hash('sha256', $url), [
+                        'allow_redirects' => false, 'http_errors' => false, 'timeout' => 5, 'proxy' => '',
+                    ]);
+
+                    return ['status' => $response->getStatusCode(), 'headers' => ['content-type' => $response->getHeaderLine('Content-Type')], 'body' => (string) $response->getBody()];
+                }
+
                 return $this->pages[$url] ?? [
                     'status' => 404,
                     'headers' => ['content-type' => 'text/plain'],
@@ -69,6 +90,16 @@ class SiteCloneJobsTest extends TestCase
 
     public function test_three_jobs_run_in_order_and_produce_an_artifact(): void
     {
+        if (getenv('SITE_CLONE_SCREENSHOTS')) {
+            $this->assertNotEmpty(getenv('SITE_CLONE_WP_ARCHIVES'));
+            $dir = Storage::disk('local')->path('controlled-source');
+            mkdir($dir);
+            file_put_contents($dir.'/pages.json', json_encode($this->pages, JSON_THROW_ON_ERROR));
+            $this->source = new Process([PHP_BINARY, '-S', '127.0.0.1:19875', base_path('tests/Fixtures/SiteClone/source.php')], $dir);
+            $this->source->disableOutput()->start();
+            usleep(500000);
+            $this->assertTrue($this->source->isRunning(), 'Cannot start controlled source on port 19875');
+        }
         $run = $this->makeRun('preflighting');
 
         (new PreflightSiteCloneJob($run->uuid))->handle(
@@ -110,7 +141,84 @@ class SiteCloneJobsTest extends TestCase
         $this->assertTrue($zip->open(Storage::disk('local')->path((string) $run->artifact_path)));
         $this->assertNotFalse($zip->locateName('site-clone-'.$run->uuid.'/content.xml'));
         $this->assertNotFalse($zip->locateName('site-clone-'.$run->uuid.'/theme/shop-agent-clone.zip'));
+        if ($this->source) {
+            $this->source->stop();
+            $this->assertSame($run->result['sha256'], hash_file('sha256', Storage::disk('local')->path($run->artifact_path)));
+            $prefix = 'site-clone-'.$run->uuid.'/';
+            $root = sys_get_temp_dir().'/clone-browser-'.Str::uuid();
+            $keep = false;
+            try {
+                $this->verifyWordPress($root, getenv('SITE_CLONE_WP_ARCHIVES'),
+                    $zip->getFromName($prefix.'theme/shop-agent-clone.zip'), $zip->getFromName($prefix.'content.xml'));
+                if (getenv('SITE_CLONE_KEEP_PREVIEW') === '1') {
+                    $this->assertTrue(copy(base_path('tests/Fixtures/SiteClone/router.php'), $root.'/router.php'));
+                    $this->assertTrue(copy(Storage::disk('local')->path($run->artifact_path), $root.'/package.zip'));
+                    $this->assertNotFalse(file_put_contents(getenv('SITE_CLONE_SCREENSHOTS').'/preview-dir.txt', $root));
+                    $keep = true;
+                }
+            } finally {
+                if (! $keep) {
+                    (new Filesystem)->deleteDirectory($root);
+                }
+            }
+        }
         $zip->close();
+    }
+
+    public function test_dynamic_home_explains_why_the_plan_cannot_be_generated(): void
+    {
+        $run = $this->makeRun('preflighting');
+        $this->pages[$run->source_url]['body'] = '<html><head><title>Store</title></head><body><div id="app">加载中...</div><noscript>Enable scripts</noscript><script src="/bundle.js"></script></body></html>';
+        app()->call([new PreflightSiteCloneJob($run->uuid), 'handle']);
+        $this->assertSame('failed', $run->refresh()->status);
+        $this->assertStringContainsString('静态导出地址', $run->last_error);
+        $this->assertNull($run->plan_hash);
+    }
+
+    public function test_static_content_and_lazy_bitmap_survive_but_shell_and_fake_images_are_skipped(): void
+    {
+        $base = 'https://source.example.com/';
+        $this->pages[$base]['body'] = '<html><body><p>Store</p><script src="/app.js"></script><img data-lazy-src="/img/store" src="/img/hero.jpg"></body></html>';
+        $this->pages[$base.'about/']['body'] = '<div id="root"></div><script src="/app.js"></script>';
+        $this->pages[$base.'img/store'] = ['status' => 200, 'headers' => ['content-type' => 'image/png'],
+            'body' => base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=')];
+        $result = app(SiteCloneCrawler::class)->crawl([
+            ['url' => $base, 'type' => 'home'], ['url' => $base.'about/', 'type' => 'content'],
+        ], Storage::disk('local')->path('sample'), $base);
+        $this->assertSame(['home'], array_column($result['pages'], 'type'));
+        $this->assertSame([$base.'img/store'], array_column($result['images'], 'url'));
+        $this->assertStringEndsWith('.png', $result['images'][0]['file']);
+        $this->assertStringContainsString('JavaScript', implode("\n", $result['warnings']));
+        $this->assertStringContainsString('无效', implode("\n", $result['warnings']));
+    }
+
+    public function test_late_preflight_failure_preserves_the_confirmation_plan(): void
+    {
+        $run = $this->makeRun('preflighting');
+        $job = new PreflightSiteCloneJob($run->uuid);
+        app()->call([$job, 'handle']);
+        $hash = $run->refresh()->plan_hash;
+        $job->failed(new \RuntimeException('late failure'));
+        $this->assertSame('awaiting_confirmation', $run->refresh()->status);
+        $this->assertNotNull($hash);
+        $this->assertSame($hash, $run->plan_hash);
+    }
+
+    public function test_duplicate_preflight_and_package_jobs_cannot_enter_the_same_stage(): void
+    {
+        foreach ([PreflightSiteCloneJob::class, PackageSiteCloneJob::class] as $class) {
+            $job = new $class('first');
+            $entered = [];
+            $job->middleware()[0]->handle($job, function () use ($class, &$entered) {
+                foreach (['first', 'second'] as $id) {
+                    $other = new $class($id);
+                    $other->middleware()[0]->handle($other, function () use (&$entered, $id) {
+                        $entered[] = $id;
+                    });
+                }
+            });
+            $this->assertSame(['second'], $entered);
+        }
     }
 
     public function test_late_jobs_do_not_revive_cancelled_runs(): void

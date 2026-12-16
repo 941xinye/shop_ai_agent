@@ -11,6 +11,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
@@ -25,6 +26,11 @@ class PackageSiteCloneJob implements ShouldQueue
     public int $tries = 1;
 
     public int $timeout = 300;
+
+    public function middleware(): array
+    {
+        return [(new WithoutOverlapping($this->runId))->dontRelease()->expireAfter($this->timeout + 60)];
+    }
 
     public function __construct(public string $runId)
     {
@@ -167,7 +173,7 @@ class PackageSiteCloneJob implements ShouldQueue
 
         $updated = SiteCloneRun::query()
             ->whereKey($run->getKey())
-            ->whereIn('status', ['crawling', 'packaging'])
+            ->where('status', 'packaging')
             ->update($run->getDirty());
         $run->refresh();
 

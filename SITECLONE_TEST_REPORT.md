@@ -2,6 +2,39 @@
 
 ## 2026-12-16 增补验收
 
+### P0-2 受控抓取与浏览器购物流程
+
+在本机 HTTP 服务提供固定的授权测试页面，测试专用传输层将 URL 映射到预置响应。执行预检、模拟授权确认、抓取、打包，比对 ZIP 的 SHA-256，再从该包提取主题和 WXR，安装到独立 WordPress，导入 8 个示例商品。未改动生产 DNS、IP 和重定向校验，未测试第三方公网源站。
+
+Chrome 同一会话从首页进入 Shop、商品详情，加入一件便携咖啡杯，确认购物车数量为 1，进入结账页并核对订单摘要商品名。五页各测 375、768、1440 像素，共 15 张全页截图，未检测到页面级横向溢出或未捕获的脚本异常。保留预览模式通过 47 个断言。未提交订单或支付。
+
+8 个示例商品使用随主题生成的矢量插图。仅匹配导入的示例标记和 SKU，已有主图或图库时不覆盖。浏览器检查了首页、列表、详情和购物车的插图解码。主题从受控页面提取颜色、字体、圆角和断点，布局使用 WooCommerce 模板，未做像素级对比。
+
+抓取支持 img 的 data-src、data-lazy-src。根据图片文件头识别 JPEG、PNG、GIF 和 WebP，跳过无效内容与外部 SVG。首页仅有脚本与加载提示时终止预检，并提示提供静态地址。遇到同类子页时跳过并记录警告。检测依赖静态 HTML 特征，不执行源站脚本，部分渲染的页面仍可能遗漏内容。
+
+另用临时 SQLite 和共享文件缓存进行双 Worker 竞争实测。两个预检作业只读取一次首页，两个抓取作业只派发一次打包，最终生成一个与登记哈希一致的 ZIP，失败队列为空。已对预检与打包增加按任务互斥的队列中间件，迟到的预检失败不能覆盖等待确认的计划。多机部署时需共享支持原子锁的缓存和产物目录。
+
+复测需本机 Chrome 和下节所列的四个安装包。测试独占回环端口 19875 和 19876，结束后关闭服务并删除临时 WordPress。以下命令在独立 PowerShell 会话执行，按需修改安装包和截图目录。
+
+```powershell
+$tools = Join-Path $env:TEMP 'clone-browser-tools'
+npm install --prefix $tools --no-save --ignore-scripts playwright-core@1.66.0
+$env:NODE_PATH = Join-Path $tools 'node_modules'
+$env:SITE_CLONE_WP_ARCHIVES = 'D:\wp-archives'
+$env:SITE_CLONE_SCREENSHOTS = Join-Path $env:TEMP 'clone-screenshots'
+php vendor/bin/phpunit --filter test_three_jobs_run_in_order --no-progress
+```
+
+要在通过浏览器检查后继续使用本机测试站，在上面的测试命令前设置 `$env:SITE_CLONE_KEEP_PREVIEW = '1'`。测试将隔离目录位置写入截图目录的 preview-dir.txt。该目录含本轮 package.zip、WordPress 和 SQLite，不要公开共享。以下命令仅在回环接口启动预览，按 Ctrl+C 停止。端口使用期间请先停止预览再复测。
+
+```powershell
+$preview = Get-Content (Join-Path $env:SITE_CLONE_SCREENSHOTS 'preview-dir.txt') -Raw
+Set-Location -LiteralPath $preview
+php -d memory_limit=512M -S 127.0.0.1:19876 -t wordpress router.php
+```
+
+在浏览器打开 [本机预览](http://127.0.0.1:19876/)。实测首页与商品插图返回 200，后台、配置及 SQLite 路径返回 404。临时目录可能被操作系统清理，重新运行测试可重建。预览用于本机验收，不作为公网部署方案。
+
 ### 可重复的 WordPress 集成测试
 
 在同一目录准备可信的官方安装包 `latest.zip`（WordPress）、`woocommerce.zip`、`wordpress-importer.zip`、`sqlite-database-integration.zip`。启用 PHP 的 ZIP 和 PDO SQLite 扩展。在项目根目录用 PowerShell 执行以下命令，将路径换为实际目录。
@@ -33,7 +66,7 @@ try {
 
 复查时可在空白测试站启用 WooCommerce 和 WordPress Importer，安装交付包内的 `theme/shop-agent-clone.zip`，导入 `content.xml`，按上表检查。自动回归命令 `php vendor/bin/phpunit --filter SiteClonePackageTest` 已增加主题包哈希比对和每个 PHP 文件的语法解析。该命令不自动安装 WordPress。
 
-下一轮仍需覆盖真实受控源站抓取、多 Worker 并发、浏览器加购到结账，以及 375、768、1440 像素下的截图。下方保留 12 月 7 日原始测试记录。
+后续受控 HTTP、多 Worker 和浏览器检查见上方 P0-2 记录。下方保留 12 月 7 日原始测试记录。
 
 | 项 | 值 |
 |---|---|

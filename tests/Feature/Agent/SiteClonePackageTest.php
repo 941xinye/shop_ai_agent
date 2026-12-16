@@ -10,12 +10,13 @@ use App\Agent\SiteClone\WxrContentBuilder;
 use App\Models\SiteCloneRun;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
-use Symfony\Component\Process\Process;
+use Tests\Fixtures\SiteClone\VerifiesWordPress;
 use Tests\TestCase;
 
 class SiteClonePackageTest extends TestCase
 {
     use RefreshDatabase;
+    use VerifiesWordPress;
 
     private string $work;
 
@@ -135,38 +136,7 @@ class SiteClonePackageTest extends TestCase
         $this->assertStringContainsString('Shop、Cart、Checkout、My Account', $import);
         $this->assertNotEmpty($package['theme']['images']);
         if ($archives = getenv('SITE_CLONE_WP_ARCHIVES')) {
-            $this->verifyWordPress($archives, $themeZip, $contentXml);
-        }
-    }
-
-    private function verifyWordPress(string $archives, string $theme, string $content): void
-    {
-        $root = $this->work.'/smoke';
-        mkdir($root);
-        file_put_contents($root.'/theme.zip', $theme);
-        file_put_contents($root.'/content.xml', $content);
-        $wp = $root.'/wordpress';
-        $plugins = $wp.'/wp-content/plugins';
-        foreach ([
-            $archives.'/latest.zip' => $root,
-            $archives.'/woocommerce.zip' => $plugins,
-            $archives.'/wordpress-importer.zip' => $plugins,
-            $archives.'/sqlite-database-integration.zip' => $plugins,
-            $root.'/theme.zip' => $wp.'/wp-content/themes',
-        ] as $path => $destination) {
-            $zip = new \ZipArchive;
-            $this->assertTrue($zip->open($path), $path);
-            $this->assertTrue($zip->extractTo($destination));
-            $zip->close();
-        }
-        $this->assertTrue(copy($plugins.'/sqlite-database-integration/db.copy', $wp.'/wp-content/db.php'));
-        $this->assertTrue(copy(base_path('tests/Fixtures/SiteClone/wp-config.php'), $wp.'/wp-config.php'));
-        foreach (['install', 'activate', 'import', 'home', 'shop', 'detail', 'cart', 'checkout', 'myaccount'] as $phase) {
-            $process = new Process([
-                PHP_BINARY, '-d', 'memory_limit=512M', base_path('tests/Fixtures/SiteClone/smoke.php'), $phase,
-            ], $root);
-            $process->setTimeout(120)->mustRun();
-            $this->assertStringContainsString("PASS $phase", $process->getOutput(), $process->getErrorOutput());
+            $this->verifyWordPress($this->work.'/smoke', $archives, $themeZip, $contentXml);
         }
     }
 

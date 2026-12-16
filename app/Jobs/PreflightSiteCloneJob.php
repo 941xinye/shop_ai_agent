@@ -10,6 +10,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Throwable;
 
@@ -23,6 +24,11 @@ class PreflightSiteCloneJob implements ShouldQueue
     public int $tries = 1;
 
     public int $timeout = 300;
+
+    public function middleware(): array
+    {
+        return [(new WithoutOverlapping($this->runId))->dontRelease()->expireAfter($this->timeout + 60)];
+    }
 
     public function __construct(public string $runId)
     {
@@ -95,7 +101,7 @@ class PreflightSiteCloneJob implements ShouldQueue
     {
         $run = SiteCloneRun::query()->where('uuid', $this->runId)->first();
 
-        if ($run === null || ! in_array($run->status, ['preflighting', 'awaiting_confirmation'], true)) {
+        if ($run === null || $run->status !== 'preflighting') {
             return;
         }
 
@@ -115,7 +121,7 @@ class PreflightSiteCloneJob implements ShouldQueue
 
         $updated = SiteCloneRun::query()
             ->whereKey($run->getKey())
-            ->whereIn('status', ['collecting', 'preflighting', 'awaiting_confirmation'])
+            ->where('status', 'preflighting')
             ->update($run->getDirty());
         $run->refresh();
 

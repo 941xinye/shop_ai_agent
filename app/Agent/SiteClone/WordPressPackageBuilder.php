@@ -201,6 +201,7 @@ class WordPressPackageBuilder
                 'name' => $name,
                 'slug' => $slug,
                 'sku' => 'SA-'.str_pad((string) ($index + 1), 3, '0', STR_PAD_LEFT),
+                'sample_image' => $index + 1,
                 'regular_price' => $regular,
                 'sale_price' => $index === 0 ? '69.00' : '',
                 'short_description' => '示例商品，用于预览商品卡片、Shop 网格与单产品页；导入后可替换为真实商品。',

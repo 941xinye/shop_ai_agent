@@ -101,6 +101,10 @@ class WxrContentBuilder
                 '_downloadable' => 'no',
             ];
 
+            if (isset($product['sample_image'])) {
+                $meta['_sa_sample_image'] = (string) $product['sample_image'];
+            }
+
             if ($sale !== '') {
                 $meta['_sale_price'] = $sale;
             }

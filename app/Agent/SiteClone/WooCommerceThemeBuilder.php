@@ -55,6 +55,7 @@ class WooCommerceThemeBuilder
         $this->put($themeDir.'/assets/css/responsive.css', $this->responsiveCss($tokens));
 
         $copiedImages = $this->copyImages($themeDir, (array) ($assets['images'] ?? []), (string) ($assets['work_dir'] ?? ''));
+        $this->sampleImages($themeDir);
 
         $zipPath = rtrim($outputDir, '/\\').'/'.$slug.'.zip';
         $files = $this->zipDirectory($themeDir, $zipPath);
@@ -457,6 +458,26 @@ PHP;
 PHP;
     }
 
+    private function sampleImages(string $dir): void
+    {
+        // Original vector illustrations in the same order as the eight demo products.
+        $shapes = [
+            '<path d="M79 53 50 65 25 106 59 123 69 107V188H171V107L181 123 215 106 190 65 161 53Q120 91 79 53Z"/><path d="M88 61Q120 108 152 61M74 175H166" fill="none"/>',
+            '<path d="M34 155 48 92Q62 117 92 103L109 75 160 120 197 132Q218 138 212 162H35Z"/><path d="M36 152H210L206 171H35ZM113 95 97 111M129 108 115 122M145 120 132 133" fill="#fff"/>',
+            '<path d="M51 121V103A69 69 0 0 1 189 103V121" fill="none" stroke-width="14"/><rect x="35" y="107" width="51" height="77" rx="20"/><rect x="154" y="107" width="51" height="77" rx="20"/>',
+            '<path d="M68 65H172L157 199H83Z"/><path d="M62 67 70 44H170L178 67ZM75 106H165L160 156H80Z" fill="#fff"/><circle cx="120" cy="131" r="12"/>',
+            '<rect x="99" y="32" width="42" height="45" rx="16" fill="none"/><rect x="56" y="49" width="128" height="151" rx="38"/><rect x="73" y="124" width="94" height="59" rx="12" fill="#fff"/><path d="M76 143H163M96 87H144"/>',
+            '<path d="M115 110 76 37M120 112 136 26M127 107 164 44" fill="none"/><rect x="70" y="107" width="100" height="91" rx="22"/><path d="M95 87H145V108H95ZM84 138H156V170H84Z" fill="#fff"/>',
+            '<path d="M37 85 117 55 203 85V166L119 197 37 166Z"/><path d="M37 85 119 116 203 85 117 55Z" fill="#fff"/><path d="M119 116V197M61 121 94 133" fill="none"/>',
+            '<rect x="91" y="19" width="58" height="202" rx="15"/><circle cx="120" cy="120" r="62" fill="#fff"/><circle cx="120" cy="120" r="51"/><path d="M120 82V120L147 136" fill="none" stroke="#fff" stroke-width="8"/>',
+        ];
+        $palette = ['#86afaf', '#cc8e69', '#758fa7', '#c99376', '#7b9d8e', '#d7ad68', '#98a8bd', '#4f7881'];
+        foreach ($shapes as $i => $shape) {
+            $this->put($dir.'/assets/images/sample-'.($i + 1).'.svg',
+                '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 240 240"><rect width="240" height="240" fill="#f4f4f0"/><ellipse cx="120" cy="207" rx="75" ry="8" fill="#e0e3df"/><g stroke="#273c4c" stroke-linejoin="round" stroke-linecap="round" stroke-width="5" fill="'.$palette[$i].'">'.$shape.'</g></svg>');
+        }
+    }
+
     private function woocommerceInc(): string
     {
         return <<<'PHP'
@@ -478,6 +499,35 @@ add_action('after_setup_theme', function (): void {
 });
 
 add_filter('loop_shop_per_page', static fn (): int => 12, 20);
+
+function sa_clone_sample_url($product): string
+{
+    if (! $product instanceof WC_Product || $product->get_image_id() || $product->get_gallery_image_ids()) {
+        return '';
+    }
+    $id = (int) $product->get_meta('_sa_sample_image');
+    if ($id < 1 || $id > 8 || $product->get_sku() !== sprintf('SA-%03d', $id)) {
+        return '';
+    }
+
+    return get_template_directory_uri().'/assets/images/sample-'.$id.'.svg';
+}
+
+add_filter('woocommerce_product_get_image', static function ($html, $product) {
+    $url = sa_clone_sample_url($product);
+    return $url ? '<img width="600" height="600" src="'.esc_url($url).'" alt="'.esc_attr($product->get_name()).'">' : $html;
+}, 10, 2);
+
+add_filter('woocommerce_single_product_image_thumbnail_html', static function ($html, $attachment) {
+    global $product;
+    $url = sa_clone_sample_url($product);
+    return ! $attachment && $url ? '<div class="woocommerce-product-gallery__image"><img class="wp-post-image" src="'.esc_url($url).'" alt="'.esc_attr($product->get_name()).'"></div>' : $html;
+}, 10, 2);
+
+add_filter('woocommerce_store_api_cart_item_images', static function ($images, $item) {
+    $url = sa_clone_sample_url($item['data'] ?? null);
+    return ! $images && $url ? [(object) ['id' => 0, 'src' => $url, 'thumbnail' => $url, 'srcset' => '', 'sizes' => '', 'name' => $item['data']->get_name(), 'alt' => $item['data']->get_name()]] : $images;
+}, 10, 2);
 
 add_filter('woocommerce_output_related_products_args', static function (array $args): array {
     $args['posts_per_page'] = 4;
@@ -1072,6 +1122,9 @@ CSS;
             }
 
             $extension = strtolower(pathinfo($absolute, PATHINFO_EXTENSION)) ?: 'jpg';
+            if (! in_array($extension, ['jpg', 'jpeg', 'png', 'gif', 'webp'], true)) {
+                continue;
+            }
             $name = sprintf('%02d-%s.%s', $index + 1, substr(sha1($absolute), 0, 8), $extension);
 
             if (@copy($absolute, $target.'/'.$name)) {
