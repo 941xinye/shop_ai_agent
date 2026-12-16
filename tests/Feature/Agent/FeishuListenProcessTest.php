@@ -72,7 +72,6 @@ class FeishuListenProcessTest extends TestCase
             new FeishuWebSocketResponder($handler),
         );
 
-        $startedAt = microtime(true);
         $failure = null;
 
         try {
@@ -98,9 +97,9 @@ class FeishuListenProcessTest extends TestCase
         $this->assertSame('message-1', $messagePayload['id']);
         $this->assertTrue($messagePayload['ok']);
 
-        // 卡片先响应，且明显早于 worker 的 2 秒延迟；消息响应必须真的等完了延迟。
-        $this->assertLessThan(1.2, (float) $cardAt - $startedAt);
-        $this->assertGreaterThanOrEqual(1.8, (float) $messageAt - $startedAt);
+        // 从 sidecar 开始发送事件计时，排除 PHP 子进程的冷启动时间。
+        $this->assertLessThan(1.2, (float) $cardAt);
+        $this->assertGreaterThanOrEqual(1.8, (float) $messageAt);
         $this->assertSame([$message], $this->workerRequests());
     }
 

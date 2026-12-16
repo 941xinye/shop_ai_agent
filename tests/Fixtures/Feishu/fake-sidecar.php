@@ -11,6 +11,7 @@ $requests = json_decode($argv[1] ?? '[]', true, 512, JSON_THROW_ON_ERROR);
 $sink = (string) ($argv[2] ?? '');
 $expected = (int) ($argv[3] ?? 1);
 $handle = fopen($sink, 'ab');
+$start = hrtime(true);
 
 foreach ($requests as $request) {
     $line = json_encode($request, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
@@ -27,7 +28,7 @@ foreach ($requests as $request) {
 $received = 0;
 
 while ($received < $expected && ($line = fgets(STDIN)) !== false) {
-    fwrite($handle, sprintf("%.3f\t%s\n", microtime(true), rtrim($line, "\r\n")));
+    fwrite($handle, sprintf("%.3f\t%s\n", (hrtime(true) - $start) / 1e9, rtrim($line, "\r\n")));
     fflush($handle);
     $received++;
 }
