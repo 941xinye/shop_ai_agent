@@ -3,6 +3,7 @@
 namespace App\Agent\Team;
 
 use App\Jobs\NotifyContentStep;
+use App\Jobs\RefreshTeamCard;
 use App\Jobs\RunContentStep;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
@@ -11,6 +12,18 @@ use Throwable;
 
 class ContentDelivery
 {
+    public static function queueCard(int $taskId, string $command, bool $query = false): void
+    {
+        $id = DB::table('team_card_deliveries')->insertOrIgnore([
+            'task_id' => $taskId, 'command_id' => $command, 'reply_to' => $query ? $command : null,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        if ($id) {
+            $delivery = DB::table('team_card_deliveries')->where('command_id', $command)->value('id');
+            self::enqueue(new RefreshTeamCard($delivery));
+        }
+    }
+
     public static function queueStep(int $taskId, string $agent): void
     {
         DB::table('team_subtasks')->where(['task_id' => $taskId, 'agent' => $agent])->update(['dispatched_at' => now()]);
@@ -25,11 +38,11 @@ class ContentDelivery
         self::enqueue(new NotifyContentStep($taskId, $agent));
     }
 
-    private static function enqueue(object $job): void
+    public static function enqueue(object $job): void
     {
         DB::afterCommit(function () use ($job) {
             try {
-                Bus::dispatch($job);
+                Bus::dispatch($job->onQueue(config('team.queue')));
             } catch (Throwable $e) {
                 // The durable step remains eligible for the scheduled recovery scan.
                 report($e);
@@ -40,17 +53,20 @@ class ContentDelivery
     public function recover(ContentTasks $tasks): void
     {
         $cutoff = now()->subMinutes(5);
-        DB::table('team_subtasks as s')->join('team_tasks as t', 't.id', '=', 's.task_id')
-            ->select('s.*')->where('s.status', 'pending')
-            ->where(fn ($q) => $q->whereNull('s.dispatched_at')->orWhere('s.dispatched_at', '<=', $cutoff))
-            ->where(fn ($q) => $q->where(['s.agent' => 'voc', 't.status' => 'pending'])
-                ->orWhere(fn ($q) => $q->where(['s.agent' => 'geo', 't.status' => 'running'])
-                    ->whereExists(fn ($voc) => $voc->from('team_subtasks as v')->whereColumn('v.task_id', 's.task_id')->where(['v.agent' => 'voc', 'v.status' => 'succeeded']))))
-            ->eachById(function ($step) {
-                if (DB::table('team_subtasks')->where('id', $step->id)->where('status', 'pending')->where('dispatched_at', $step->dispatched_at)->update(['dispatched_at' => now()])) {
-                    self::enqueue(new RunContentStep($step->task_id, $step->agent));
+        DB::table('team_card_deliveries')->whereIn('status', ['pending', 'sending'])->where('updated_at', '<=', $cutoff)
+            ->eachById(function ($row) {
+                $retry = $row->attempts < RefreshTeamCard::MAX_ATTEMPTS;
+                $claimed = DB::table('team_card_deliveries')->where('id', $row->id)->where('status', $row->status)
+                    ->where('updated_at', $row->updated_at)->update(['status' => $retry ? 'pending' : 'failed', 'updated_at' => now()]);
+                if ($claimed && $retry) {
+                    self::enqueue(new RefreshTeamCard($row->id));
                 }
-            }, 100, 's.id', 'id');
+            });
+        DB::table('team_subtasks')->select('task_id')->distinct()->where('status', 'pending')
+            ->where(fn ($q) => $q->whereNull('dispatched_at')->orWhere('dispatched_at', '<=', $cutoff))
+            ->eachById(function ($step) {
+                TeamTaskBus::recover($step->task_id);
+            }, 100, 'task_id');
 
         // A lost worker may already have incurred model costs. Never replay a running generation.
         DB::table('team_subtasks')->where('status', 'running')->where('started_at', '<=', now()->subMinutes(10))

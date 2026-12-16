@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class ContentTasksTest extends TestCase
@@ -25,6 +26,9 @@ class ContentTasksTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Keep exercising the two-step compatibility path independently of planner coverage.
+        config(['team.planning' => false, 'team.cards' => false]);
+        Storage::fake('team');
         config(['services.store.sites' => [['name' => 'demo', 'driver' => 'woocommerce', 'url' => 'https://shop.test']]]);
         Queue::fake();
         Http::preventStrayRequests();
@@ -107,10 +111,10 @@ class ContentTasksTest extends TestCase
         Queue::assertPushed(RunContentStep::class, 1);
     }
 
-    public function test_rejects_invalid_site_or_link_only_and_invented_quotes(): void
+    public function test_rejects_invalid_site_or_malformed_link_and_invented_quotes(): void
     {
         $this->message('内容矩阵 unknown sku 评论');
-        $this->message('内容矩阵 demo sku https://example.com');
+        $this->message('内容矩阵 demo sku https://');
         Queue::assertNothingPushed();
         $this->message(self::COMMAND);
         $voc = self::VOC;

@@ -5,6 +5,7 @@ namespace App\Agent\Team;
 use App\Agent\Integrations\FeishuClient;
 use App\Agent\Integrations\StoreRegistry;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -27,23 +28,38 @@ class ContentTasks
             if (! $task) {
                 $reply = '未找到当前会话中由你发起的任务。';
             } else {
+                if (config('team.cards')) {
+                    DB::transaction(function () use ($task, $matches, $message) {
+                        if ($matches[1] === '取消任务') {
+                            $this->stop($task->id);
+                        }
+                        ContentDelivery::queueCard($task->id, $message, $matches[1] === '任务状态');
+                    });
+
+                    return true;
+                }
                 if ($matches[1] === '取消任务') {
                     $this->stop($task->id);
                 }
                 $reply = $this->summary($task->id);
             }
         }
-        $this->client->replyText($message, $reply);
+        if ($reply !== null) {
+            $this->client->replyText($message, $reply);
+        }
 
         return true;
     }
 
-    private function create(string $args, string $session, string $chat, string $user, string $message): string
+    private function create(string $args, string $session, string $chat, string $user, string $message): ?string
     {
         [$store,$sku,$reviews] = array_pad(preg_split('/\s+/u', $args, 3), 3, '');
         $site = $this->stores->find($store);
-        if (($site['driver'] ?? null) !== 'woocommerce' || $sku === '' || mb_strlen($sku) > 128 || trim($reviews) === '' || mb_strlen($reviews) > 8000 || preg_match('~^https?://\S+$~i', $reviews)) {
-            return '用法：内容矩阵 <WooCommerce 站点标识> <SKU> <粘贴评论，每行一条，至少三条，最多 8000 字>。暂不抓取链接。';
+        if (ReviewSource::isUrl($reviews) && (! filter_var($reviews, FILTER_VALIDATE_URL) || parse_url($reviews, PHP_URL_USER) !== null || mb_strlen($reviews) > 2048)) {
+            return '请提供一条有效的公开评论页链接。';
+        }
+        if (($site['driver'] ?? null) !== 'woocommerce' || $sku === '' || mb_strlen($sku) > 128 || trim($reviews) === '' || mb_strlen($reviews) > 8000) {
+            return '用法：内容矩阵 <WooCommerce 站点标识> <SKU> <粘贴评论，每行一条，至少三条，最多 8000 字>。也可提供一个公开评论页 URL。';
         }
         $number = 'T'.Str::ulid();
         try {
@@ -51,12 +67,16 @@ class ContentTasks
                 $id = DB::table('team_tasks')->insertGetId([
                     'task_no' => $number, 'message_id' => $message, 'session_id' => $session, 'chat_id' => $chat,
                     'requester_id' => $user, 'store_name' => $store, 'locale' => $site['locale'] ?? 'en', 'sku' => $sku,
-                    'reviews' => $reviews, 'created_at' => now(), 'updated_at' => now(),
+                    'reviews' => ReviewSource::redactLinks($reviews),
+                    'fetch_url' => ReviewSource::isUrl($reviews) ? Crypt::encryptString(explode('#', trim($reviews), 2)[0]) : null,
+                    'created_at' => now(), 'updated_at' => now(),
                 ]);
-                foreach (['voc', 'geo'] as $agent) {
-                    DB::table('team_subtasks')->insert(['task_id' => $id, 'agent' => $agent, 'created_at' => now(), 'updated_at' => now()]);
+                $steps = config('team.planning') ? [['step_no' => 0, 'agent' => 'lead', 'depends_on' => []]] : TeamLeadAgent::SERIAL;
+                TeamTaskBus::install($id, ['steps' => $steps]);
+                if (config('team.cards')) {
+                    ContentDelivery::queueCard($id, $message);
                 }
-                ContentDelivery::queueStep($id, 'voc');
+                TeamTaskBus::dispatchReadySubtasks($id);
             });
         } catch (UniqueConstraintViolationException $e) {
             $existing = DB::table('team_tasks')->where(['message_id' => $message, 'session_id' => $session, 'requester_id' => $user, 'chat_id' => $chat])->first();
@@ -64,16 +84,16 @@ class ContentTasks
                 throw $e;
             }
 
-            return $this->summary($existing->id);
+            return config('team.cards') ? null : $this->summary($existing->id);
         }
 
-        return "任务 {$number} 已创建。VOC 评论分析 → GEO 商品草稿。输入「任务状态 {$number}」查看结果。";
+        return config('team.cards') ? null : "任务 {$number} 已创建。将分析评论并生成商品草稿。输入「任务状态 {$number}」查看结果。";
     }
 
     public function summary(int $id): string
     {
         $task = DB::table('team_tasks')->find($id);
-        $steps = DB::table('team_subtasks')->where('task_id', $id)->orderBy('id')->get();
+        $steps = DB::table('team_subtasks')->where('task_id', $id)->orderBy('step_no')->get();
         $lines = ["任务 {$task->task_no} · {$task->status}"];
         foreach ($steps as $step) {
             $lines[] = strtoupper($step->agent).' · '.$step->status;
@@ -102,11 +122,14 @@ class ContentTasks
                 return false;
             }
             $end = ['finished_at' => now(), 'updated_at' => now()];
-            $changed = DB::table('team_tasks')->where('id', $id)->whereIn('status', ['pending', 'running'])->update($end + ['status' => $error ? 'failed' : 'cancelled', 'error' => $error]);
+            $changed = DB::table('team_tasks')->where('id', $id)->whereIn('status', ['pending', 'running'])->update($end + ['status' => $error ? 'failed' : 'cancelled', 'error' => $error, 'fetch_url' => null]);
             if (! $changed) {
                 return false;
             }
-            $running->update($end + ['status' => $error ? 'failed' : 'cancelled']);
+            if ($error) {
+                (clone $running)->where('agent', $agent)->update($end + ['status' => 'failed']);
+            }
+            $running->update($end + ['status' => 'cancelled']);
             $steps->where('status', 'pending')->update($end + ['status' => 'cancelled']);
             if ($error) {
                 ContentDelivery::queueNotification($id, $agent);

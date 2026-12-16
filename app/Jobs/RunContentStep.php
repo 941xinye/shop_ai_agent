@@ -5,11 +5,15 @@ namespace App\Jobs;
 use App\Agent\Team\ContentDelivery;
 use App\Agent\Team\ContentTasks;
 use App\Agent\Team\ContentWriter;
+use App\Agent\Team\TeamArtifacts;
+use App\Agent\Team\TeamLeadAgent;
+use App\Agent\Team\TeamTaskBus;
 use DomainException;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Throwable;
@@ -31,15 +35,17 @@ class RunContentStep implements ShouldQueue
         $this->token = (string) Str::uuid();
     }
 
-    public function handle(ContentWriter $writer, ContentTasks $tasks): void
+    public function handle(ContentWriter $writer, ContentTasks $tasks, TeamLeadAgent $lead): void
     {
         $this->token ??= (string) Str::uuid();
         $task = DB::transaction(function () {
             $task = DB::table('team_tasks')->lockForUpdate()->find($this->taskId);
-            if (! $task || $task->status !== ($this->agent === 'voc' ? 'pending' : 'running')) {
+            if (! $task || ! in_array($task->status, ['pending', 'running'], true)) {
                 return null;
             }
-            if ($this->agent === 'geo' && ! $this->steps()->where('agent', 'voc')->where('status', 'succeeded')->exists()) {
+            $steps = $this->steps()->get()->keyBy('step_no');
+            $step = $steps->firstWhere('agent', $this->agent);
+            if (! $step || ! TeamTaskBus::ready($step, $steps)) {
                 return null;
             }
             if (! $this->steps()->where('agent', $this->agent)->where('status', 'pending')->update([
@@ -56,16 +62,16 @@ class RunContentStep implements ShouldQueue
             return;
         }
         try {
-            if ($this->agent === 'voc') {
-                $output = $writer->analyze($task->reviews);
-            } else {
-                $voc = $this->steps()->where('agent', 'voc')->value('output_json');
-                $output = $writer->article(
-                    $task,
-                    json_decode($voc, true, 512, JSON_THROW_ON_ERROR),
-                    fn () => DB::table('team_tasks')->where('id', $this->taskId)->where('status', 'running')->exists(),
-                );
+            $active = fn () => DB::table('team_tasks')->where('id', $this->taskId)->where('status', 'running')->exists();
+            if (! $active()) {
+                return;
             }
+            $output = match ($this->agent) {
+                'lead' => $lead->plan($task),
+                'voc' => $writer->analyze($task->fetch_url ? Crypt::decryptString($task->fetch_url) : $task->reviews, $active),
+                'product' => $writer->product($task),
+                'geo' => $writer->article($task, $this->result('voc'), $active, $this->result('product')),
+            };
         } catch (DomainException $e) {
             $tasks->stop($this->taskId, $e->getMessage(), $this->agent, $this->token);
 
@@ -81,8 +87,16 @@ class RunContentStep implements ShouldQueue
             if (! $owned->update($end + ['output_json' => json_encode($output, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)])) {
                 return false;
             }
+            $step = $this->steps()->where('agent', $this->agent)->first();
+            TeamArtifacts::save($task, $step, $output);
             if ($this->agent === 'voc') {
-                ContentDelivery::queueStep($this->taskId, 'geo');
+                DB::table('team_tasks')->where('id', $this->taskId)->update(['fetch_url' => null]);
+            }
+            if ($this->agent === 'lead') {
+                TeamTaskBus::install($this->taskId, $output);
+            }
+            if ($this->steps()->where('status', '!=', 'succeeded')->exists()) {
+                TeamTaskBus::dispatchReadySubtasks($this->taskId);
             } else {
                 DB::table('team_tasks')->where('id', $this->taskId)->update($end);
             }
@@ -91,6 +105,13 @@ class RunContentStep implements ShouldQueue
 
             return true;
         });
+    }
+
+    private function result(string $agent): ?array
+    {
+        $json = $this->steps()->where('agent', $agent)->where('status', 'succeeded')->value('output_json');
+
+        return $json === null ? null : json_decode($json, true, 512, JSON_THROW_ON_ERROR);
     }
 
     private function steps(): Builder

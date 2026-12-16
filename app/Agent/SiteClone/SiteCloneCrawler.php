@@ -4,7 +4,6 @@ namespace App\Agent\SiteClone;
 
 use Spatie\Crawler\Enums\ResourceType;
 use Spatie\Crawler\UrlParsers\LinkUrlParser;
-use Spatie\Robots\RobotsTxt;
 use Throwable;
 
 /**
@@ -190,6 +189,7 @@ class SiteCloneCrawler
 
             if (! $page->isSuccessful() || ! $page->isHtml()) {
                 $warnings[] = '页面无有效 HTML：'.$url;
+
                 continue;
             }
 
@@ -343,7 +343,7 @@ class SiteCloneCrawler
         }
 
         try {
-            return (new RobotsTxt($robots))->allows($url, '*');
+            return (new RobotsPolicy($robots))->allows($url);
         } catch (Throwable) {
             return true;
         }

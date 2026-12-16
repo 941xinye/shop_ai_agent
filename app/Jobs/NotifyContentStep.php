@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Agent\Integrations\FeishuClient;
 use App\Agent\Team\ContentTasks;
+use App\Agent\Team\TeamCard;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Support\Facades\DB;
@@ -35,14 +36,17 @@ class NotifyContentStep implements ShouldQueue
         $step->where('notification_status', 'sending')->where('notification_attempts', $attempt);
         try {
             $task = DB::table('team_tasks')->find($this->taskId);
-            $progress = $this->agent === 'voc' && (clone $step)->value('status') === 'succeeded';
+            $progress = $this->agent !== 'geo' && (clone $step)->value('status') === 'succeeded';
             if (! $task || $task->status === 'cancelled' || ($progress && $task->status !== 'running')) {
                 $step->update(['notification_status' => 'skipped']);
 
                 return;
             }
-            $message = $progress ? "任务 {$task->task_no} · VOC · succeeded，GEO 处理中" : $tasks->summary($this->taskId);
-            $client->sendText($task->chat_id, $message);
+            if (config('team.cards')) {
+                app(TeamCard::class)->deliver($this->taskId);
+            } else {
+                $client->sendText($task->chat_id, $tasks->summary($this->taskId));
+            }
         } catch (Throwable $e) {
             $step->update(['notification_status' => $attempt >= self::MAX_ATTEMPTS ? 'failed' : 'pending', 'notification_error' => get_class($e), 'notification_at' => now()]);
             throw $e;

@@ -9,10 +9,17 @@ use Illuminate\Http\Client\ConnectionException;
 
 class ContentWriter
 {
-    public function __construct(private LLMClient $llm, private StoreRegistry $stores) {}
+    public function __construct(private LLMClient $llm, private StoreRegistry $stores, private ReviewSource $source) {}
 
-    public function analyze(string $reviews): array
+    public function analyze(string $reviews, callable $active): array
     {
+        $url = null;
+        if (ReviewSource::isUrl($reviews)) {
+            [$reviews,$url] = $this->source->fetch($reviews, $active);
+        }
+        if (! $active()) {
+            return [];
+        }
         $lines = array_values(array_unique(array_filter(array_map('trim', preg_split('/\R/u', $reviews)), fn ($line) => $line !== '')));
         $result = $this->generate('voc', ['reviews' => $lines], [
             'issues' => [
@@ -57,10 +64,10 @@ class ContentWriter
             throw new DomainException('[INPUT_MISSING] 请每行粘贴一条评论，至少三条，需能提取三个不同痛点及独立原文证据。');
         }
 
-        return ['issues' => array_values($issues), 'review_count' => count($lines), 'evidence_count' => count($used)];
+        return ['issues' => array_values($issues), 'review_count' => count($lines), 'evidence_count' => count($used), 'reviews' => $lines, 'source' => $url];
     }
 
-    public function article(object $task, array $voc, callable $active): array
+    public function product(object $task): array
     {
         try {
             $product = $this->stores->wooCommerceFor($task->store_name)?->getProductBySku($task->sku);
@@ -89,6 +96,15 @@ class ContentWriter
         if (! $specs || trim($product['name']) === '') {
             throw new DomainException('[INPUT_MISSING] 请补齐商品名称和公开属性后重新提交。');
         }
+
+        return ['name' => $product['name'], 'specs' => $specs, 'permalink' => ReviewSource::publicUrl($product['permalink']), 'sku' => $task->sku, 'store' => $task->store_name];
+    }
+
+    public function article(object $task, array $voc, callable $active, ?array $product = null): array
+    {
+        $product ??= $this->product($task);
+        $specs = $product['specs'];
+        $voc = ['issues' => array_map(fn ($issue) => array_intersect_key($issue, array_flip(['pain', 'quote', 'review_id'])), $voc['issues'])];
         if (! $active()) {
             return [];
         }
@@ -110,7 +126,7 @@ class ContentWriter
             throw new DomainException('商品资料超出消息长度限制，请精简属性后重新提交。');
         }
 
-        return compact('draft', 'specs', 'source');
+        return compact('draft', 'specs', 'source', 'product') + array_intersect_key($result, ['title' => true, 'body' => true]);
     }
 
     private function generate(string $agent, array $input, array $properties): array
@@ -118,6 +134,6 @@ class ContentWriter
         return $this->llm->chatStructured([
             ['role' => 'system', 'content' => file_get_contents(resource_path("prompts/team/$agent/write.md"))],
             ['role' => 'user', 'content' => json_encode($input, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)],
-        ], ['type' => 'object', 'properties' => $properties, 'required' => array_keys($properties)]);
+        ], ['type' => 'object', 'properties' => $properties, 'required' => array_keys($properties)], config("team.agents.$agent.model"));
     }
 }

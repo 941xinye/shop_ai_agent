@@ -17,10 +17,10 @@ class LLMClient
      * @param  (callable(string): void)|null  $onToken
      * @return array<string, mixed>
      */
-    public function chat(array $messages, array $tools = [], ?callable $onToken = null): array
+    public function chat(array $messages, array $tools = [], ?callable $onToken = null, ?string $model = null): array
     {
         $payload = [
-            'model' => config('agent.model'),
+            'model' => $model ?: config('agent.model'),
             'messages' => $messages,
             'tools' => $tools,
             'temperature' => 0,
@@ -50,7 +50,7 @@ class LLMClient
      * @param  array<string, mixed>  $schema
      * @return array<string, mixed>
      */
-    public function chatStructured(array $messages, array $schema): array
+    public function chatStructured(array $messages, array $schema, ?string $model = null): array
     {
         array_unshift($messages, [
             'role' => 'system',
@@ -59,7 +59,7 @@ class LLMClient
         ]);
 
         $data = $this->send([
-            'model' => config('agent.model'),
+            'model' => $model ?: config('agent.model'),
             'messages' => $messages,
             'temperature' => 0,
             'response_format' => ['type' => 'json_object'],

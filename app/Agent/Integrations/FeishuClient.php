@@ -109,6 +109,15 @@ class FeishuClient
         return $this->send($chatId, 'interactive', $card);
     }
 
+    public function updateCard(string $messageId, array $card): array
+    {
+        $path = '/open-apis/im/v1/messages/'.rawurlencode($messageId);
+        $response = Http::withToken($this->getTenantAccessToken())->timeout($this->timeout)->acceptJson()
+            ->patch($this->baseUrl.$path, ['content' => json_encode($card, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)]);
+
+        return $this->decode($response, $path);
+    }
+
     /**
      * @param  array<string, mixed>  $content
      * @return array<string, mixed>

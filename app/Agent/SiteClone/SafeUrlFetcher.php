@@ -95,7 +95,7 @@ class SafeUrlFetcher
     /**
      * 安全下载：逐跳重定向、固定 IP、限额校验。
      */
-    public function fetch(string $url, int $maxBytes = 0, ?string $destination = null): FetchedResource
+    public function fetch(string $url, int $maxBytes = 0, ?string $destination = null, ?Closure $beforeRequest = null): FetchedResource
     {
         $maxBytes = $maxBytes > 0 ? $maxBytes : (int) config('site_clone.crawl.max_html_bytes', 2 * 1024 * 1024);
         $current = $this->normalizeUrl($url);
@@ -109,6 +109,9 @@ class SafeUrlFetcher
 
             $visited[$current] = true;
             $target = $this->resolveTarget($current);
+            if ($beforeRequest !== null) {
+                $beforeRequest($current);
+            }
             $response = $this->request($target);
             $status = (int) ($response['status'] ?? 0);
             $headers = $this->normalizeHeaders((array) ($response['headers'] ?? []));
@@ -278,7 +281,7 @@ class SafeUrlFetcher
         }
 
         // 组播 ff00::/8。
-        if (ord($packed[0]) === 0xff) {
+        if (ord($packed[0]) === 0xFF) {
             return false;
         }
 
@@ -339,7 +342,7 @@ class SafeUrlFetcher
      */
     private function performRequest(array $target, array $headers): array
     {
-        $stack = HandlerStack::create(new CurlHandler());
+        $stack = HandlerStack::create(new CurlHandler);
         $client = new Client([
             'handler' => $stack,
             'allow_redirects' => false,

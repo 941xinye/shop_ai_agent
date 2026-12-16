@@ -29,6 +29,11 @@ return [
     */
 
     'disks' => [
+        'team' => [
+            'driver' => 'local',
+            'root' => storage_path('app/team'),
+            'throw' => true,
+        ],
 
         'local' => [
             'driver' => 'local',
