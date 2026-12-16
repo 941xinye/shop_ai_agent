@@ -10,6 +10,7 @@ use App\Agent\SiteClone\WxrContentBuilder;
 use App\Models\SiteCloneRun;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 class SiteClonePackageTest extends TestCase
@@ -39,7 +40,7 @@ class SiteClonePackageTest extends TestCase
 
     public function test_design_tokens_are_extracted_from_css(): void
     {
-        $tokens = (new DesignTokenExtractor())->extract([$this->css()]);
+        $tokens = (new DesignTokenExtractor)->extract([$this->css()]);
 
         $this->assertSame('#334455', $tokens['colors']['primary']);
         $this->assertSame('#f5f5f5', $tokens['colors']['background']);
@@ -53,7 +54,7 @@ class SiteClonePackageTest extends TestCase
     public function test_package_contains_theme_content_manifest_report_and_importer_notes(): void
     {
         $this->writeFixtures();
-        $tokens = (new DesignTokenExtractor())->extract([$this->css()]);
+        $tokens = (new DesignTokenExtractor)->extract([$this->css()]);
 
         $run = SiteCloneRun::create([
             'uuid' => '22222222-2222-4222-8222-222222222222',
@@ -68,9 +69,9 @@ class SiteClonePackageTest extends TestCase
         ]);
 
         $builder = new WordPressPackageBuilder(
-            new WooCommerceThemeBuilder(),
-            new WxrContentBuilder(),
-            new CloneSanitizer(),
+            new WooCommerceThemeBuilder,
+            new WxrContentBuilder,
+            new CloneSanitizer,
         );
 
         $package = $builder->build($run, $this->work, $this->crawlFixture(), $tokens, $this->planFixture());
@@ -94,7 +95,7 @@ class SiteClonePackageTest extends TestCase
         $this->assertContains('layout.container_width', $report['tokens_inferred']);
         $this->assertNotEmpty($report['preserved_features']);
 
-        $zip = new \ZipArchive();
+        $zip = new \ZipArchive;
         $this->assertTrue($zip->open($package['absolute_path']));
         $prefix = 'site-clone-'.$run->uuid.'/';
 
@@ -113,11 +114,18 @@ class SiteClonePackageTest extends TestCase
         $this->assertStringContainsString('关于我们', $contentXml);
         $this->assertStringContainsString('示例商品', $contentXml);
 
-        $document = new \DOMDocument();
+        $document = new \DOMDocument;
         $this->assertTrue($document->loadXML($contentXml));
 
-        $theme = new \ZipArchive();
+        $theme = new \ZipArchive;
         $this->assertTrue($theme->open($package['theme']['zip']));
+        $this->assertSame(hash_file('sha256', $package['theme']['zip']), hash('sha256', $themeZip));
+        for ($i = 0; $i < $theme->numFiles; $i++) {
+            $entry = $theme->getNameIndex($i);
+            if (str_ends_with($entry, '.php')) {
+                $this->assertNotEmpty(token_get_all($theme->getFromIndex($i), TOKEN_PARSE), $entry);
+            }
+        }
         $this->assertNotFalse($theme->locateName('shop-agent-clone/assets/css/woocommerce.css'));
         $this->assertNotFalse($theme->locateName('shop-agent-clone/woocommerce/content-product.php'));
         $theme->close();
@@ -126,12 +134,46 @@ class SiteClonePackageTest extends TestCase
         $this->assertStringContainsString('安装顺序', $import);
         $this->assertStringContainsString('Shop、Cart、Checkout、My Account', $import);
         $this->assertNotEmpty($package['theme']['images']);
+        if ($archives = getenv('SITE_CLONE_WP_ARCHIVES')) {
+            $this->verifyWordPress($archives, $themeZip, $contentXml);
+        }
+    }
+
+    private function verifyWordPress(string $archives, string $theme, string $content): void
+    {
+        $root = $this->work.'/smoke';
+        mkdir($root);
+        file_put_contents($root.'/theme.zip', $theme);
+        file_put_contents($root.'/content.xml', $content);
+        $wp = $root.'/wordpress';
+        $plugins = $wp.'/wp-content/plugins';
+        foreach ([
+            $archives.'/latest.zip' => $root,
+            $archives.'/woocommerce.zip' => $plugins,
+            $archives.'/wordpress-importer.zip' => $plugins,
+            $archives.'/sqlite-database-integration.zip' => $plugins,
+            $root.'/theme.zip' => $wp.'/wp-content/themes',
+        ] as $path => $destination) {
+            $zip = new \ZipArchive;
+            $this->assertTrue($zip->open($path), $path);
+            $this->assertTrue($zip->extractTo($destination));
+            $zip->close();
+        }
+        $this->assertTrue(copy($plugins.'/sqlite-database-integration/db.copy', $wp.'/wp-content/db.php'));
+        $this->assertTrue(copy(base_path('tests/Fixtures/SiteClone/wp-config.php'), $wp.'/wp-config.php'));
+        foreach (['install', 'activate', 'import', 'home', 'shop', 'detail', 'cart', 'checkout', 'myaccount'] as $phase) {
+            $process = new Process([
+                PHP_BINARY, '-d', 'memory_limit=512M', base_path('tests/Fixtures/SiteClone/smoke.php'), $phase,
+            ], $root);
+            $process->setTimeout(120)->mustRun();
+            $this->assertStringContainsString("PASS $phase", $process->getOutput(), $process->getErrorOutput());
+        }
     }
 
     public function test_content_page_is_sanitized_before_import(): void
     {
         $this->writeFixtures();
-        $tokens = (new DesignTokenExtractor())->extract([$this->css()]);
+        $tokens = (new DesignTokenExtractor)->extract([$this->css()]);
 
         $run = SiteCloneRun::create([
             'uuid' => '33333333-3333-4333-8333-333333333333',
@@ -145,12 +187,12 @@ class SiteClonePackageTest extends TestCase
         ]);
 
         $package = (new WordPressPackageBuilder(
-            new WooCommerceThemeBuilder(),
-            new WxrContentBuilder(),
-            new CloneSanitizer(),
+            new WooCommerceThemeBuilder,
+            new WxrContentBuilder,
+            new CloneSanitizer,
         ))->build($run, $this->work, $this->crawlFixture(), $tokens, $this->planFixture());
 
-        $zip = new \ZipArchive();
+        $zip = new \ZipArchive;
         $zip->open($package['absolute_path']);
         $contentXml = (string) $zip->getFromName('site-clone-'.$run->uuid.'/content.xml');
         $zip->close();

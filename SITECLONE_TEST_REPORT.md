@@ -1,5 +1,40 @@
 # 一键仿站（SiteClone）功能测试报告
 
+## 2026-12-16 增补验收
+
+### 可重复的 WordPress 集成测试
+
+在同一目录准备可信的官方安装包 `latest.zip`（WordPress）、`woocommerce.zip`、`wordpress-importer.zip`、`sqlite-database-integration.zip`。启用 PHP 的 ZIP 和 PDO SQLite 扩展。在项目根目录用 PowerShell 执行以下命令，将路径换为实际目录。
+
+```powershell
+$env:SITE_CLONE_WP_ARCHIVES = 'D:\wp-archives'
+try {
+    php vendor/bin/phpunit --filter test_package_contains_theme --no-progress
+} finally {
+    Remove-Item Env:SITE_CLONE_WP_ARCHIVES
+}
+```
+
+设置环境变量后，测试从本轮生成包读取主题与 WXR，在独立临时目录安装 WordPress 与插件、启用主题、导入商品并逐页检查服务端输出，结束时清理临时站。安装包由调用者提供，不自动下载。未设置时仅执行常规打包测试。本轮开启集成测试后连续两次通过，每次 119 个断言。没有运行浏览器或下单。
+
+### 首次实测记录
+
+使用 SiteClonePackageTest 的受控页面和样式生成实际交付包，从包内取出主题 ZIP 与 content.xml。临时环境为 PHP 8.5.11、WordPress 7.2、WooCommerce 11.3.2 和独立 SQLite，禁止 WordPress 外部 HTTP 调用。以下结果补充原报告第 4 节。
+
+| 操作 | 实测结果 |
+|---|---|
+| 解压主题、启用插件、切换主题 | WordPress 返回 Shop Agent Clone |
+| WordPress Importer 导入 WXR，不下载附件 | 导入完成，站内有 8 个发布商品、6 个发布页面（含已有页面） |
+| 渲染首页、Shop 和商品详情 | 首页和 Shop 均有 8 个加购入口，详情页返回商品标题和加购按钮 |
+| WooCommerce 购物车 API 加入示例商品 1008 | 数量为 1，Cart 与 Checkout 页面分别返回对应区块标记 |
+| 渲染 My Account | 返回账户页及登录表单 |
+
+通过 PHP CLI 加载 WordPress 模板，每次请求独立初始化购物车。空购物车访问结账页会跳回购物车。没有验证浏览器会话保持、区块 JS、支付或订单提交。未使用真实店铺数据。
+
+复查时可在空白测试站启用 WooCommerce 和 WordPress Importer，安装交付包内的 `theme/shop-agent-clone.zip`，导入 `content.xml`，按上表检查。自动回归命令 `php vendor/bin/phpunit --filter SiteClonePackageTest` 已增加主题包哈希比对和每个 PHP 文件的语法解析。该命令不自动安装 WordPress。
+
+下一轮仍需覆盖真实受控源站抓取、多 Worker 并发、浏览器加购到结账，以及 375、768、1440 像素下的截图。下方保留 12 月 7 日原始测试记录。
+
 | 项 | 值 |
 |---|---|
 | **生成时间** | 2026-12-07 |
