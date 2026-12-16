@@ -68,6 +68,8 @@ return [
     |
     */
     'feishu' => [
+        'ops_chat_id' => env('FEISHU_OPS_CHAT_ID'),
+        'ops_drill' => (bool) env('FEISHU_OPS_DRILL', false),
         'app_id' => env('FEISHU_APP_ID'),
         'app_secret' => env('FEISHU_APP_SECRET'),
         'event_mode' => env('FEISHU_EVENT_MODE', 'webhook'),

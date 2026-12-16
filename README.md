@@ -178,6 +178,8 @@ php artisan queue:work
 
 Windows 下可直接双击 `scripts/start-feishu.bat` 一键启动（后台运行，日志写入 `storage/logs`）；查看状态用 `scripts/start-feishu.bat status`，停止用 `scripts/start-feishu.bat stop`。
 
+需要保活四条数据库队列和调度器时，另开窗口运行 `scripts/start-feishu.bat watch`。使用 `php artisan ops:queue-health` 检查心跳和积压，详见[部署与故障处置](docs/deployment.md#61-保活与上线验收)。
+
 **自然语言能力**：查询订单状态与物流轨迹，搜索商品并查看详情和库存，计算运费，咨询退货政策与优惠券，查看或切换站点，以及投诉、纠纷时转人工。发送 `/help` 可查看各项能力的提问示例。
 
 **快捷指令**：

@@ -9,6 +9,7 @@ use App\Jobs\SendStoreNotification;
 use App\Jobs\StoreWebhookJob;
 use App\Models\StoreWebhookLog;
 use App\Services\AgentNotificationService;
+use App\Services\QueueAlerts;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -19,6 +20,29 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::call(fn (): int => app(EnvironmentCredentialVault::class)->purgeExpired())->everyMinute();
+Schedule::command('ops:queue-health --monitor')->everyMinute()->withoutOverlapping(5);
+
+Artisan::command('ops:queue-alert-test {--send : 向运维群发送一组演练卡片}', function (QueueAlerts $alerts) {
+    if (! $this->option('send')) {
+        $this->line('未发送。确认群配置后使用 --send 发送一条演练告警和一条恢复卡片。');
+
+        return 0;
+    }
+    $since = now()->timestamp;
+    foreach ([false, true] as $recovered) {
+        $stage = $recovered ? '恢复' : '告警';
+        try {
+            $alerts->drill($recovered, $since);
+            $this->info("演练{$stage}已收到飞书回执。");
+        } catch (Throwable $e) {
+            $this->error("演练{$stage}未确认，请检查群 ID、应用权限与网络。".get_class($e));
+
+            return 1;
+        }
+    }
+
+    return 0;
+})->purpose('验证飞书运维群告警及恢复投递，不改变实际巡检状态');
 Schedule::command('site-clone:prune')->everyFifteenMinutes();
 
 Artisan::command('team:recover', function (ContentDelivery $delivery, ContentTasks $tasks, ListingReview $reviews) {

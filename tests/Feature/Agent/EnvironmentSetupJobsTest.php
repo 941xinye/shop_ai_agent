@@ -232,6 +232,31 @@ class EnvironmentSetupJobsTest extends TestCase
         $this->assertSame('http://new-test.local/', $run->fresh()->result['public_url']);
     }
 
+    public function test_expired_reservation_fails_interrupted_deployment_without_replaying_it(): void
+    {
+        $run = $this->createRun('production', 'windows', 'running');
+        $queue = app('queue')->connection('environment');
+        $queue->push(new ExecuteEnvironmentSetupJob($run->uuid));
+        $job = $queue->pop('environment-setup');
+        $this->assertTrue($job->shouldFailOnTimeout());
+        $this->assertSame(1, $job->maxTries());
+        $this->travel(config('queue.connections.environment.retry_after') - 1)->seconds();
+        $this->assertNull($queue->pop('environment-setup'));
+        $this->travel(2)->seconds();
+        $this->artisan('queue:work environment --queue=environment-setup --once --sleep=0')->assertSuccessful();
+        $this->assertSame('failed', $run->refresh()->status);
+        $this->assertDatabaseCount('jobs', 0);
+        $this->assertDatabaseCount('failed_jobs', 1);
+    }
+
+    public function test_late_inspection_failure_preserves_the_next_stage(): void
+    {
+        $run = $this->createRun('test', 'hyperv_bt', 'awaiting_confirmation');
+        (new InspectEnvironmentSetupJob($run->uuid))->failed(new RuntimeException('late timeout'));
+        $this->assertSame('awaiting_confirmation', $run->refresh()->status);
+        Http::assertNothingSent();
+    }
+
     public function test_queue_failure_callback_also_erases_unconsumed_credentials(): void
     {
         $run = $this->createRun('production', 'windows', 'running');

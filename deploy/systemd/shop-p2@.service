@@ -1,0 +1,24 @@
+[Unit]
+Description=Shop Agent P2 %i
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+User=deploy
+WorkingDirectory=/home/deploy/.local/share/shop-agent-p2
+Environment=PATH=/home/deploy/.local/share/shop-agent-p2/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/sh deploy/systemd/run.sh %i
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=7600
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/deploy/.local/share/shop-agent-p2/storage /home/deploy/.local/share/shop-agent-p2/database /home/deploy/.local/share/shop-agent-p2/bootstrap/cache
+
+[Install]
+WantedBy=multi-user.target

@@ -23,6 +23,8 @@ class CrawlSiteCloneJob implements ShouldQueue
 
     public int $tries = 1;
 
+    public bool $failOnTimeout = true;
+
     public int $timeout = 1800;
 
     public function __construct(public string $runId)

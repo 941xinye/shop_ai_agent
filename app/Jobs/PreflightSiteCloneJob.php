@@ -23,6 +23,8 @@ class PreflightSiteCloneJob implements ShouldQueue
 
     public int $tries = 1;
 
+    public bool $failOnTimeout = true;
+
     public int $timeout = 300;
 
     public function middleware(): array

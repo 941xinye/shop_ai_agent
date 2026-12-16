@@ -22,6 +22,8 @@ class InspectEnvironmentSetupJob implements ShouldQueue
 
     public int $tries = 1;
 
+    public bool $failOnTimeout = true;
+
     public int $timeout = 300;
 
     public function __construct(public string $runId)
@@ -97,7 +99,7 @@ class InspectEnvironmentSetupJob implements ShouldQueue
         $run = DB::transaction(function (): ?EnvironmentSetupRun {
             $locked = EnvironmentSetupRun::query()->where('uuid', $this->runId)->lockForUpdate()->first();
 
-            if ($locked === null || in_array($locked->status, ['succeeded', 'cancelled'], true)) {
+            if ($locked === null || $locked->status !== 'inspecting') {
                 return null;
             }
 

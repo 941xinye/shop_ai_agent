@@ -1,0 +1,15 @@
+[Unit]
+Description=Shop Agent P2 external queue health check
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=deploy
+WorkingDirectory=/home/deploy/.local/share/shop-agent-p2
+ExecStart=/home/deploy/.local/share/shop-agent-p2/bin/php artisan ops:queue-health --notify
+TimeoutStartSec=55
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/deploy/.local/share/shop-agent-p2/storage /home/deploy/.local/share/shop-agent-p2/database /home/deploy/.local/share/shop-agent-p2/bootstrap/cache

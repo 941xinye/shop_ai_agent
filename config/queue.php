@@ -1,6 +1,10 @@
 <?php
 
 return [
+    'health' => [
+        'limit' => max(1, (int) env('QUEUE_BACKLOG_LIMIT', 20)),
+        'wait' => max(1, (int) env('QUEUE_BACKLOG_WAIT', 600)),
+    ],
 
     /*
     |--------------------------------------------------------------------------
@@ -40,11 +44,11 @@ return [
             'connection' => env('DB_QUEUE_CONNECTION'),
             'table' => env('DB_QUEUE_TABLE', 'jobs'),
             'queue' => env('DB_QUEUE', 'default'),
-            'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 90),
+            'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 300),
             'after_commit' => false,
         ],
 
-        // 环境安装可能超过普通队列的 90 秒可见性超时，使用独立连接和队列。
+        // 环境安装可能超过普通队列的 300 秒可见性超时，使用独立连接和队列。
         'environment' => [
             'driver' => env('ENVIRONMENT_QUEUE_DRIVER', 'database'),
             'connection' => env('DB_QUEUE_CONNECTION'),

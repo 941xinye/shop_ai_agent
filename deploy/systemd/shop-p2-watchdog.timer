@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Shop Agent P2 independently of Laravel
+
+[Timer]
+OnActiveSec=150s
+OnUnitActiveSec=60s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

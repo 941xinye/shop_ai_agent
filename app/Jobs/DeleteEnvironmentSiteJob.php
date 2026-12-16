@@ -25,6 +25,8 @@ class DeleteEnvironmentSiteJob implements ShouldQueue
 
     public int $tries = 1;
 
+    public bool $failOnTimeout = true;
+
     public int $timeout = 300;
 
     /**

@@ -24,6 +24,8 @@ class ProvisionSiteBuildJob implements ShouldQueue
 
     public int $tries = 1;
 
+    public bool $failOnTimeout = true;
+
     public int $timeout = 900;
 
     public function __construct(public string $runId)

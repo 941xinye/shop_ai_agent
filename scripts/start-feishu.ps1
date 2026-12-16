@@ -4,9 +4,10 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\start-feishu.ps1          启动
 #   powershell -ExecutionPolicy Bypass -File scripts\start-feishu.ps1 stop     停止
 #   powershell -ExecutionPolicy Bypass -File scripts\start-feishu.ps1 status   查看状态
+#   powershell -ExecutionPolicy Bypass -File scripts\start-feishu.ps1 watch    保活队列与调度器
 
 param(
-    [ValidateSet('start', 'stop', 'status')]
+    [ValidateSet('start', 'stop', 'status', 'watch')]
     [string]$Action = 'start'
 )
 
@@ -26,7 +27,7 @@ $services = @(
     [pscustomobject]@{
         Name    = '默认队列 worker'
         Pattern = 'artisan queue:work database --queue=default'
-        Command = 'artisan queue:work database --queue=default'
+        Command = 'artisan queue:work database --queue=default --timeout=180'
         Out     = 'queue-worker.out.log'
         Err     = 'queue-worker.err.log'
     },
@@ -46,9 +47,40 @@ $services = @(
     }
 )
 
+$artisan = Join-Path $root 'artisan'
+if ($Action -ne 'start') {
+    $services += @(
+        [pscustomobject]@{
+            Name = '内容任务 worker'
+            Pattern = 'artisan queue:work database --queue=team'
+            Command = 'artisan queue:work database --queue=team --timeout=180 --sleep=1'
+            Out = 'team-worker.out.log'
+            Err = 'team-worker.err.log'
+        },
+        [pscustomobject]@{
+            Name = 'Laravel 调度器'
+            Pattern = 'artisan schedule:work'
+            Command = 'artisan schedule:work'
+            Out = 'scheduler.out.log'
+            Err = 'scheduler.err.log'
+        }
+    )
+}
+
+function Test-ProjectCommand([string]$CommandLine, [string]$ScriptPath, [string]$Arguments = '') {
+    $pathPattern = [regex]::Escape($ScriptPath.Replace('/', '\'))
+    $pattern = '(?:^|\s)(?:"' + $pathPattern + '"|' + $pathPattern + ')'
+    if ($Arguments) {
+        $pattern += '\s+' + [regex]::Escape($Arguments)
+    }
+    return $CommandLine.Replace('/', '\') -match ($pattern + '(?:\s|$)')
+}
+
 function Find-PhpProcesses([string]$Pattern) {
     Get-CimInstance Win32_Process -Filter "Name='php.exe'" |
-        Where-Object { $_.CommandLine -and $_.CommandLine -match $Pattern }
+        Where-Object {
+            $_.CommandLine -and (Test-ProjectCommand $_.CommandLine $artisan ($Pattern -replace '^artisan ', ''))
+        }
 }
 
 function Show-Status {
@@ -65,14 +97,15 @@ function Show-Status {
 }
 
 function Stop-Services {
-    foreach ($pattern in @('artisan feishu:listen', 'feishu:websocket-worker', 'queue:work')) {
+    foreach ($pattern in @($services.Pattern) + @('artisan feishu:websocket-worker')) {
         foreach ($p in @(Find-PhpProcesses $pattern)) {
             Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
         }
     }
 
+    $sidecar = Join-Path $root 'resources\js\feishu-websocket.mjs'
     Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
-        Where-Object { $_.CommandLine -and $_.CommandLine -match 'feishu-websocket\.mjs' } |
+        Where-Object { $_.CommandLine -and (Test-ProjectCommand $_.CommandLine $sidecar) } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
     Write-Host '已停止飞书监听和队列 worker。' -ForegroundColor Yellow
@@ -98,11 +131,13 @@ function Start-Services {
         $running = @(Find-PhpProcesses $s.Pattern)
 
         if ($running.Count -gt 0) {
+            if ($Action -eq 'watch') { continue }
             Write-Host ("[跳过] {0} 已在运行，PID: {1}" -f $s.Name, ($running.ProcessId -join ', ')) -ForegroundColor Cyan
             continue
         }
 
-        $argLine = if ($phpIni -ne '') { "-c `"$phpIni`" $($s.Command)" } else { $s.Command }
+        $command = $s.Command.Replace('artisan ', ('"{0}" ' -f $artisan))
+        $argLine = if ($phpIni -ne '') { "-c `"$phpIni`" $command" } else { $command }
 
         $process = Start-Process -FilePath $phpExe -ArgumentList $argLine -WorkingDirectory $root `
             -WindowStyle Hidden -PassThru `
@@ -112,6 +147,7 @@ function Start-Services {
         Write-Host ("[启动] {0}  PID: {1}" -f $s.Name, $process.Id) -ForegroundColor Green
     }
 
+    if ($Action -eq 'watch') { return }
     Start-Sleep -Seconds 5
 
     if (@(Find-PhpProcesses 'artisan feishu:listen').Count -eq 0) {
@@ -123,6 +159,13 @@ function Start-Services {
 }
 
 switch ($Action) {
+    'watch' {
+        $services = @($services | Where-Object { $_.Command -ne 'artisan feishu:listen' })
+        while ($true) {
+            try { Start-Services } catch { Write-Warning $_ }
+            Start-Sleep -Seconds 30
+        }
+    }
     'start' { Start-Services }
     'stop' { Stop-Services }
     'status' { Show-Status }
