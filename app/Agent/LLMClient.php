@@ -2,6 +2,7 @@
 
 namespace App\Agent;
 
+use App\Agent\Team\TeamUsage;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use JsonException;
@@ -58,12 +59,17 @@ class LLMClient
                 .json_encode($schema, JSON_UNESCAPED_UNICODE),
         ]);
 
+        $model = $model ?: config('agent.model');
+        $call = TeamUsage::start($model);
         $data = $this->send([
-            'model' => $model ?: config('agent.model'),
+            'model' => $model,
             'messages' => $messages,
             'temperature' => 0,
             'response_format' => ['type' => 'json_object'],
         ]);
+        if ($call !== null) {
+            TeamUsage::finish($call, $model, is_array($data['usage'] ?? null) ? $data['usage'] : []);
+        }
 
         $content = trim((string) ($data['choices'][0]['message']['content'] ?? ''));
 

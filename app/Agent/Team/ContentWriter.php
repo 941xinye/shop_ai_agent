@@ -87,11 +87,16 @@ class ContentWriter
         return $this->snapshot($task, $this->currentProduct($task));
     }
 
-    public function currentProduct(object $task): array
+    public function verifySite(object $task): void
     {
         if (! ProductBatch::matchesSite($task, $this->stores->find($task->store_name))) {
-            throw new DomainException('批次站点已变更，请重新提交。');
+            throw new DomainException('任务站点已变更，请重新提交。');
         }
+    }
+
+    public function currentProduct(object $task): array
+    {
+        $this->verifySite($task);
         try {
             $product = $this->stores->wooCommerceFor($task->store_name)?->getProductBySku($task->sku);
         } catch (ConnectionException) {

@@ -14,7 +14,8 @@ final class ProductBatch
     public static function matchesSite(object $task, ?array $site): bool
     {
         if (empty($task->batch_no)) {
-            return true;
+            return empty($task->input_site_hash) || (! empty($site['url']) && ($site['driver'] ?? null) === 'woocommerce'
+                && $task->input_site_hash === ListingReview::siteHash($site));
         }
         $plan = json_decode($task->plan_json ?? '{}', true);
 

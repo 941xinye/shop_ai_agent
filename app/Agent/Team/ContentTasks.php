@@ -15,14 +15,16 @@ class ContentTasks
 
     public function handleText(string $text, string $session, string $chat, string $user, string $message): bool
     {
-        if (! preg_match('/^(内容矩阵|任务状态|取消任务|商品体检|批量草稿|批次状态|取消批次)(?:\s+(.+))?$/us', trim($text), $matches)) {
+        if (! preg_match('/^(内容矩阵|任务状态|取消任务|商品体检|批量草稿|批次状态|取消批次|任务中心|任务详情|重试任务)(?:\s+(.+))?$/us', trim($text), $matches)) {
             return false;
         }
         $args = $matches[2] ?? '';
+        $owner = ['session_id' => $session, 'chat_id' => $chat, 'requester_id' => $user];
         if ($chat === '' || in_array($user, ['', 'unknown'], true)) {
             $reply = '缺少发起人或会话信息。';
+        } elseif (in_array($matches[1], ['任务中心', '任务详情', '重试任务'], true)) {
+            $reply = (new TaskCenter($this->stores))->handle($matches[1], $args, $owner, $message);
         } elseif (in_array($matches[1], ['商品体检', '批量草稿', '批次状态', '取消批次'], true)) {
-            $owner = ['session_id' => $session, 'chat_id' => $chat, 'requester_id' => $user];
             $batch = new ProductBatch($this->stores);
             $reply = match ($matches[1]) {
                 '取消批次' => $batch->cancel($args, $owner, $this),
@@ -75,12 +77,12 @@ class ContentTasks
                 $id = DB::table('team_tasks')->insertGetId([
                     'task_no' => $number, 'message_id' => $message, 'session_id' => $session, 'chat_id' => $chat,
                     'requester_id' => $user, 'store_name' => $store, 'locale' => $site['locale'] ?? 'en', 'sku' => $sku,
+                    'input_site_hash' => ! empty($site['url']) ? ListingReview::siteHash($site) : null,
                     'reviews' => ReviewStats::redact(ReviewSource::redactLinks($reviews)),
                     'fetch_url' => ReviewSource::isUrl($reviews) ? Crypt::encryptString(explode('#', trim($reviews), 2)[0]) : null,
                     'created_at' => now(), 'updated_at' => now(),
                 ]);
-                $steps = config('team.planning') ? [['step_no' => 0, 'agent' => 'lead', 'depends_on' => []]] : TeamLeadAgent::SERIAL;
-                TeamTaskBus::install($id, ['steps' => $steps]);
+                TeamTaskBus::install($id, TeamLeadAgent::initialPlan());
                 if (config('team.cards')) {
                     ContentDelivery::queueCard($id, $message);
                 }

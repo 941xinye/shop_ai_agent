@@ -21,6 +21,11 @@ class TeamLeadAgent
 
     public function __construct(private LLMClient $llm) {}
 
+    public static function initialPlan(): array
+    {
+        return ['steps' => config('team.planning') ? [['step_no' => 0, 'agent' => 'lead', 'depends_on' => []]] : self::SERIAL];
+    }
+
     public function plan(object $task): array
     {
         $schema = ['type' => 'object', 'required' => ['steps'], 'properties' => [

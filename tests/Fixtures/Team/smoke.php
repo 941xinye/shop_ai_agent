@@ -33,7 +33,8 @@ function verifyTeam(bool $ok, string $reason): void
 
 $worker = ($argv[1] ?? '') === 'worker';
 $live = in_array('--live-model', $argv, true);
-$batch = in_array('--batch', $argv, true);
+$center = in_array('--center', $argv, true);
+$batch = $center || in_array('--batch', $argv, true);
 $nonce = $worker ? $argv[2] : bin2hex(random_bytes(16));
 verifyTeam((bool) preg_match('/^[a-f0-9]{32}$/D', $nonce), 'Invalid run');
 $root = sys_get_temp_dir().'/team-smoke-'.$nonce;
@@ -99,6 +100,7 @@ if ($live) {
     verifyTeam(str_starts_with($url, 'https://') && ! str_contains($url, '*'), 'HTTPS model required');
     Http::allowStrayRequests([$url]);
 } else {
+    config(['team.model_rates' => ['geo' => ['input' => '2', 'output' => '4']]]);
     config(['agent.base_url' => 'https://model.test', 'agent.api_key' => 'fixture']);
     foreach (['lead', 'voc', 'geo'] as $role) {
         config(["team.agents.$role.model" => $role]);
@@ -110,16 +112,17 @@ if ($live) {
             'geo' => str_contains(collect($r['messages'])->last()['content'], 'Sunrise Watch') ? Listing::draft('Sunrise Watch Guide', 'Weight: 70g') : Listing::draft('Moonlit Watch Guide', 'Weight: 50g'),
         };
 
-        return Http::response(['choices' => [['message' => ['content' => json_encode($answer)]]]]);
+        return Http::response(['choices' => [['message' => ['content' => json_encode($answer)]]],
+            'usage' => ['prompt_tokens' => 100, 'completion_tokens' => 25]]);
     }]);
 }
 if ($worker) {
     exit(Artisan::call('queue:work', ['connection' => 'database', '--queue' => 'team', '--stop-when-empty' => true, '--sleep' => 1, '--max-time' => 240]));
 }
 verifyTeam(Artisan::call('migrate', ['--force' => true]) === 0, 'Migration failed');
-$event = function (string $id, string $text) {
-    app(FeishuWebSocketHandler::class)->handle(['event_id' => $id, 'event_type' => 'im.message.receive_v1', 'sender' => ['sender_id' => ['open_id' => 'tester']],
-        'message' => ['chat_id' => 'test-chat', 'message_type' => 'text', 'message_id' => $id, 'content' => json_encode(['text' => $text])]]);
+$event = function (string $id, string $text, string $user = 'tester', string $chat = 'test-chat') {
+    app(FeishuWebSocketHandler::class)->handle(['event_id' => $id, 'event_type' => 'im.message.receive_v1', 'sender' => ['sender_id' => ['open_id' => $user]],
+        'message' => ['chat_id' => $chat, 'message_type' => 'text', 'message_id' => $id, 'content' => json_encode(['text' => $text])]]);
 };
 $run = function (int $count) use ($nonce, $live, $batch) {
     $workers = [];
@@ -139,6 +142,10 @@ $run = function (int $count) use ($nonce, $live, $batch) {
     }
     verifyTeam(! DB::table('failed_jobs')->exists() && ! DB::table('jobs')->exists(), 'Undelivered jobs');
 };
+if ($center) {
+    require __DIR__.'/center-smoke.php';
+    exit;
+}
 if ($batch) {
     require __DIR__.'/batch-smoke.php';
     exit;

@@ -14,6 +14,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -57,6 +58,8 @@ class RunContentStep implements ShouldQueue
             }
             DB::table('team_tasks')->where('id', $this->taskId)->update(['status' => 'running', 'updated_at' => now()]);
 
+            $task->running_step_id = $step->id;
+
             return $task;
         });
         if (! $task) {
@@ -67,7 +70,10 @@ class RunContentStep implements ShouldQueue
             if (! $active()) {
                 return;
             }
-            $output = match ($this->agent) {
+            if (in_array($this->agent, ['lead', 'voc'], true)) {
+                $writer->verifySite($task);
+            }
+            $output = Context::scope(fn () => match ($this->agent) {
                 'lead' => $lead->plan($task),
                 'voc' => $writer->analyze($task->fetch_url ? Crypt::decryptString($task->fetch_url) : $task->reviews, $active),
                 'product' => $writer->product($task),
@@ -75,7 +81,7 @@ class RunContentStep implements ShouldQueue
                 'geo' => $task->batch_no
                     ? $writer->article($task, ['issues' => []], $active, ProductHealth::verifiedProduct($this->result('health')))
                     : $writer->article($task, $this->result('voc'), $active, $this->result('product')),
-            };
+            }, hidden: ['team_subtask_id' => $task->running_step_id]);
         } catch (DomainException $e) {
             $tasks->stop($this->taskId, $e->getMessage(), $this->agent, $this->token);
 
