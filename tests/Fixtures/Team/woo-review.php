@@ -7,8 +7,9 @@ if (PHP_SAPI !== 'cli' || ! is_file('wordpress/wp-content/db.php')
     exit(1);
 }
 $batch = ($argv[1] ?? '') === 'batch';
+$notifications = ($argv[1] ?? '') === 'notifications';
 $db = realpath('review-copy.sqlite');
-if ($batch) {
+if ($batch || $notifications) {
     if (! preg_match('/^[a-f0-9]{32}$/D', $argv[2] ?? '')) {
         exit(1);
     }
@@ -52,6 +53,10 @@ $createWatch = static function (string $sku, ?string $weight): int {
 
     return $product->save();
 };
+if ($notifications) {
+    require __DIR__.'/woo-notifications.php';
+    exit;
+}
 if ($batch) {
     $catalog = [];
     foreach (['BATCH-A' => '50g', 'BATCH-B' => '70g', 'NO-SPECS' => null, 'MISSING' => null] as $sku => $weight) {

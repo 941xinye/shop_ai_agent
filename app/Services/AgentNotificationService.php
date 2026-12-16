@@ -2,82 +2,133 @@
 
 namespace App\Services;
 
-use Illuminate\Support\Facades\Log;
+use App\Jobs\SendStoreNotification;
+use App\Models\StoreWebhookLog;
+use Brick\Math\BigDecimal;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
 
-/**
- * Agent 通知服务 —— 接收独立站事件，通过可用通道（飞书 / 数据库 / 广播）推送给 Agent 会话。
- *
- * 目前是薄实现：记录日志 + 预留通道。Phase 6 飞书接入后补上 FeishuBot 调用。
- */
 class AgentNotificationService
 {
-    /**
-     * Webhook 事件路由 → 通知。
-     *
-     * @param  array<string, mixed>  $normalizedEvent  StoreWebhookJob::normalize 后的统一结构
-     */
-    public function dispatchEvent(string $storeName, string $provider, string $topic, array $normalizedEvent): void
+    public static function routeHash(array $site): ?string
     {
-        Log::channel('agent')->info('store_event_received', [
-            'store' => $storeName,
-            'provider' => $provider,
-            'topic' => $topic,
-            'event' => $normalizedEvent,
-        ]);
-
-        // --- 路由表：哪些事件值得通知 ---
-        $notifiable = match (true) {
-            // 新订单创建 → 通知"有新订单"
-            ($normalizedEvent['resource'] ?? '') === 'orders' && ($normalizedEvent['action'] ?? '') === 'create',
-            ($normalizedEvent['resource'] ?? '') === 'orders' && ($normalizedEvent['action'] ?? '') === 'paid' => 'order_received',
-
-            // 订单发货 → 更新物流
-            ($normalizedEvent['resource'] ?? '') === 'orders' && ($normalizedEvent['action'] ?? '') === 'fulfilled',
-            ($normalizedEvent['resource'] ?? '') === 'orders' && ($normalizedEvent['action'] ?? '') === 'update' => 'order_updated',
-
-            // 低库存 → 预警
-            ($normalizedEvent['resource'] ?? '') === 'inventory' && ($normalizedEvent['action'] ?? '') === 'update' => 'inventory_changed',
-
-            default => null,
+        $origin = match ($site['driver'] ?? null) {
+            'shopify' => $site['domain'] ?? '',
+            'woocommerce' => $site['url'] ?? '',
+            default => '',
         };
+        $chat = $site['notification_chat_id'] ?? '';
+        if (! $origin || empty($site['webhook_secret']) || ! preg_match('/^oc_[a-zA-Z0-9_-]+$/D', $chat)) {
+            return null;
+        }
 
-        if ($notifiable === null) {
+        return hash('sha256', serialize([$site['driver'], $site['name'], rtrim($origin, '/'), $chat]));
+    }
+
+    public function dispatchEvent(StoreWebhookLog $log, array $site): void
+    {
+        $day = $log->received_at->setTimezone(config('services.store.report_timezone'))->toDateString();
+        $data = $log->payload_json;
+        $shop = $log->provider === 'shopify';
+        $topic = strtolower($log->topic);
+        $id = $data['id'] ?? null;
+        if ($shop && $topic === 'inventory_levels/update') {
+            $id = $data['inventory_item_id'] ?? null;
+            $location = $data['location_id'] ?? null;
+            if (! $this->validId($location)) {
+                return;
+            }
+        }
+        if (! $this->validId($id)) {
+            return;
+        }
+        if ($shop ? $topic === 'inventory_levels/update' : in_array($topic, ['product.updated', 'product.created', 'woocommerce_product_updated'], true)) {
+            $quantity = $data[$shop ? 'available' : 'stock_quantity'] ?? null;
+            $limit = max(0, (int) ($site['low_stock_threshold'] ?? config('services.store.low_stock_threshold')));
+            if (! is_int($quantity) && ! is_string($quantity)) {
+                return;
+            }
+            $quantity = filter_var($quantity, FILTER_VALIDATE_INT);
+            if ($quantity === false || $quantity > $limit) {
+                return;
+            }
+            $item = $shop ? "库存项 $id · 库位 $location" : "商品 $id";
+            $this->record($site, $day, 'stock', "$day|$item", "$item\n库存 $quantity · 预警阈值 $limit");
+
             return;
         }
 
-        $this->routeToChannels($notifiable, $storeName, $normalizedEvent);
+        $created = $shop ? in_array($topic, ['orders/create', 'orders/paid'], true) : in_array($topic, ['order.created', 'woocommerce_order_created', 'woocommerce_order_paid'], true);
+        $updated = $shop ? in_array($topic, ['orders/updated', 'orders/cancelled'], true) : in_array($topic, ['order.updated', 'woocommerce_order_updated'], true);
+        if (! $created && ! $updated) {
+            return;
+        }
+        if ($created) {
+            $amount = $data[$shop ? 'total_price' : 'total'] ?? null;
+            $currency = $data['currency'] ?? null;
+            $valid = is_string($currency) && preg_match('/^[A-Z]{3}$/D', $currency)
+                && (is_string($amount) || is_int($amount)) && preg_match('/^\d{1,24}(?:\.\d{1,12})?$/D', (string) $amount);
+            $total = $valid ? "$currency $amount" : '金额待核对';
+            $this->record($site, $day, 'order', (string) $id, "订单 $id · $total", $valid ? $currency : null, $valid ? (string) $amount : null);
+        }
+        $status = $topic === 'orders/cancelled' ? 'cancelled' : ($data[$shop ? 'financial_status' : 'status'] ?? null);
+        $reason = match ($status) {
+            'failed' => '支付失败','cancelled' => '已取消','refunded' => '已退款',
+            'partially_refunded' => '部分退款','voided' => '付款已作废',default => null,
+        };
+        if ($reason) {
+            $this->record($site, $day, 'exception', "$id|$status", "订单 $id · $reason");
+        }
     }
 
-    /**
-     * 分发给具体通道。Phase 6 会加上 FeishuBot::replyText()。
-     */
-    private function routeToChannels(string $kind, string $storeName, array $event): void
+    private function validId(mixed $id): bool
     {
-        switch ($kind) {
-            case 'order_received':
-                Log::channel('agent')->info('agent_notify_new_order', [
-                    'store' => $storeName,
-                    'order_id' => $event['order_id'] ?? null,
-                    'email' => $event['email'] ?? null,
-                    'amount' => $event['amount'] ?? null,
-                ]);
-                // Phase 6 TODO: 调用 FeishuBot::replyCard(chatId, orderCard) 推送给飞书群
-                break;
+        return (is_string($id) || is_int($id)) && preg_match('/^[1-9]\d{0,23}$/D', (string) $id);
+    }
 
-            case 'order_updated':
-                Log::channel('agent')->info('agent_notify_order_update', [
-                    'store' => $storeName,
-                    'order_id' => $event['order_id'] ?? null,
-                    'status' => $event['status'] ?? null,
-                ]);
-                break;
-
-            case 'inventory_changed':
-                Log::channel('agent')->info('agent_notify_inventory_change', [
-                    'store' => $storeName,
-                    'product_id' => $event['product_id'] ?? null,
-                ]);
-                break;
+    public function daily(array $site, string $day): void
+    {
+        $route = self::routeHash($site);
+        if (! $route || DB::table('store_notifications')->where(['route_hash' => $route, 'report_day' => $day, 'kind' => 'daily'])->exists()) {
+            return;
         }
+        $counts = ['order' => 0, 'stock' => 0, 'exception' => 0];
+        $totals = [];
+        $missing = 0;
+        $rows = DB::table('store_notifications')->where(['route_hash' => $route, 'report_day' => $day])->whereIn('kind', array_keys($counts));
+        foreach ($rows->lazyById() as $row) {
+            $counts[$row->kind]++;
+            if ($row->kind === 'order') {
+                if ($row->currency === null) {
+                    $missing++;
+
+                    continue;
+                }
+                $totals[$row->currency] = ($totals[$row->currency] ?? BigDecimal::zero())->plus($row->amount);
+            }
+        }
+        ksort($totals);
+        $lines = [$day.' · '.config('services.store.report_timezone'), "新增订单 {$counts['order']} · 低库存 {$counts['stock']} · 异常 {$counts['exception']}"];
+        foreach ($totals as $currency => $total) {
+            $lines[] = "$currency $total";
+        }
+        $lines[] = "按收到的事件去重，金额缺失 $missing 笔，未扣退款。";
+        $this->record($site, $day, 'daily', $day, implode("\n", $lines));
+    }
+
+    private function record(array $site, string $day, string $kind, string $key, string $content, ?string $currency = null, ?string $amount = null): void
+    {
+        $route = self::routeHash($site);
+        $dedupe = hash('sha256', "$route|$kind|$key");
+        try {
+            $id = DB::transaction(fn () => DB::table('store_notifications')->insertGetId([
+                'store_name' => $site['name'], 'route_hash' => $route, 'dedupe_key' => $dedupe, 'kind' => $kind,
+                'report_day' => $day, 'content' => $content, 'currency' => $currency, 'amount' => $amount,
+                'available_at' => now(), 'dispatched_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            ]));
+        } catch (UniqueConstraintViolationException) {
+            return;
+        }
+        SendStoreNotification::dispatch($id)->afterCommit();
     }
 }

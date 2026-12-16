@@ -5,8 +5,13 @@ use App\Agent\Team\ContentDelivery;
 use App\Agent\Team\ContentTasks;
 use App\Agent\Team\ListingReview;
 use App\Agent\Team\TeamArtifacts;
+use App\Jobs\SendStoreNotification;
+use App\Jobs\StoreWebhookJob;
+use App\Models\StoreWebhookLog;
+use App\Services\AgentNotificationService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function () {
@@ -25,3 +30,50 @@ Artisan::command('team:prune-orphans', function () {
     TeamArtifacts::pruneOrphans();
 })->purpose('Remove unindexed output of terminated content steps');
 Schedule::command('team:prune-orphans')->hourly()->withoutOverlapping();
+
+Artisan::command('store:notify-recover', function () {
+    $cutoff = now()->subMinutes(5);
+    StoreWebhookLog::query()->whereNotNull('route_hash')->where('verified', true)->where('processed', false)
+        ->where('dispatched_at', '<=', $cutoff)->eachById(function ($log) use ($cutoff) {
+            if (StoreWebhookLog::query()->whereKey($log->id)->where('processed', false)
+                ->where('dispatched_at', '<=', $cutoff)->update(['dispatched_at' => now()])) {
+                StoreWebhookJob::dispatch($log->id);
+            }
+        });
+    DB::table('store_notifications')->where('status', 'sending')->where('updated_at', '<=', $cutoff)
+        ->eachById(function ($row) {
+            DB::table('store_notifications')->where('id', $row->id)->where('status', 'sending')->where('attempts', $row->attempts)
+                ->update(['status' => $row->attempts >= SendStoreNotification::LIMIT ? 'failed' : 'pending', 'last_error' => 'timeout', 'dispatched_at' => null, 'updated_at' => now()]);
+        });
+    DB::table('store_notifications')->where('status', 'pending')->where('available_at', '<=', now())
+        ->where(fn ($query) => $query->whereNull('dispatched_at')->orWhere('dispatched_at', '<=', $cutoff))->eachById(function ($row) {
+            if (DB::table('store_notifications')->where('id', $row->id)->where('status', 'pending')
+                ->where('dispatched_at', $row->dispatched_at)->update(['dispatched_at' => now(), 'updated_at' => now()])) {
+                SendStoreNotification::dispatch($row->id);
+            }
+        });
+})->purpose('Recover pending store webhooks and Feishu deliveries');
+Schedule::command('store:notify-recover')->everyMinute()->withoutOverlapping(10);
+
+Artisan::command('store:daily', function (AgentNotificationService $notifications) {
+    $today = now(config('services.store.report_timezone'))->startOfDay();
+    $yesterday = $today->copy()->subDay();
+    foreach (config('services.store.sites') as $site) {
+        $route = AgentNotificationService::routeHash($site);
+        if (! $route) {
+            continue;
+        }
+        $days = DB::table('store_notifications')->where('route_hash', $route)->where('kind', '!=', 'daily')
+            ->where('report_day', '>=', $today->copy()->subDays(7)->toDateString())
+            ->where('report_day', '<', $yesterday->toDateString())->distinct()->orderBy('report_day')->pluck('report_day');
+        foreach ($days->push($yesterday->toDateString()) as $date) {
+            $start = $today->copy()->setDateFrom($date);
+            if (StoreWebhookLog::query()->where('route_hash', $route)->where('processed', false)
+                ->where('received_at', '>=', $start->copy()->utc())->where('received_at', '<', $start->copy()->addDay()->utc())->exists()) {
+                continue;
+            }
+            $notifications->daily($site, $date);
+        }
+    }
+})->purpose('Queue previous-day Feishu store reports and recent missing reports');
+Schedule::command('store:daily')->timezone(config('services.store.report_timezone'))->cron('0 9-23 * * *')->withoutOverlapping(30);

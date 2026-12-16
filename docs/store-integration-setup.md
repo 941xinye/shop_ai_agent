@@ -159,7 +159,7 @@ SHOPIFY_TIMEOUT=15
 3. URL 填：`https://<你的公网域名>/api/webhook/shopify/us`（`us` 换成你的站点名）。
 4. 创建后，页面底部 "All your webhooks will be signed with..." 下方的一串字符即 **Webhook Secret**，复制填入 `SHOPIFY_US_WEBHOOK_SECRET`。
 
-路由定义见 [routes/api.php](../routes/api.php)：`POST /api/webhook/{provider}/{storeName}`，已豁免 `throttle:api` 中间件以保证 3 秒内响应。没配 `webhook_secret` 时跳过验签（仅开发场景）。
+路由定义见 [routes/api.php](../routes/api.php)。`POST /api/webhook/{provider}/{storeName}` 按站点检查驱动和原始请求体签名。未配置密钥或签名不符时返回 `verify_failed`，不保存事件、不派发通知。启用通知后，`X-Shopify-Shop-Domain` 也必须与站点的 `domain` 一致。详见 [Shopify 回调验签说明](https://shopify.dev/docs/apps/build/webhooks/verify-deliveries)。
 
 ### 3.7 连通性验证
 
@@ -238,9 +238,11 @@ WOOCOMMERCE_TIMEOUT=15
    - **Name**：如 `Order Created`
    - **Status**：`Active`
    - **Topic**：`Order created` / `Order updated` / `Product updated`
-   - **Delivery URL**：`https://<你的公网域名>/api/webhook/woocommerce/jp`（`jp` 换成站点名）
+   - **Delivery URL**：`https://<你的公网域名>/api/webhook/woocommerce/chermory`（`chermory` 换成配置中的站点名）
    - **Secret**：自定义一个共享密钥 → 填入 `WOOCOMMERCE_JP_WEBHOOK_SECRET`
    - **API Version**：`WP REST API Integration v3`
+
+WooCommerce 使用 [标准 Webhook 签名](https://developer.woocommerce.com/docs/apis/rest-api/v2/webhooks/)，服务端对原始请求体计算 HMAC-SHA256 后以 Base64 比较。旧版明文密钥请求头和 Basic Auth 不再通过验签。启用通知后，`X-WC-Webhook-Source` 还须匹配配置的站点地址，忽略末尾斜杠。
 
 ### 4.6 连通性验证
 
@@ -251,6 +253,54 @@ curl "https://yourstore.com/wp-json/wc/v3/products?per_page=1" -u ck_xxx:cs_xxx
 返回商品 JSON 即配置成功。
 
 ---
+
+### 4.7 P1-2 飞书主动通知
+
+**默认关闭**。每个站点单独配置接收群，未填写群 ID 时，已验签事件仍按原有方式保存到 `store_webhook_logs`，以后启用不会补发历史消息。原始报文可能含个人信息，限制数据库访问并按业务要求清理。通知卡和队列任务不传客户姓名、联系方式或收货地址。
+
+1. 执行 `php artisan migrate`。确认飞书应用已具备发消息权限并在目标群内，配置好应用凭据和各店铺独立的 Webhook 密钥。
+2. 仅为要启用的站点设置 `SHOPIFY_US_NOTIFICATION_CHAT_ID`、`SHOPIFY_EU_NOTIFICATION_CHAT_ID` 或 `WOOCOMMERCE_JP_NOTIFICATION_CHAT_ID`，值为飞书 `oc_` 开头的群 ID。自定义站点在站点配置中设置 `notification_chat_id`。请勿将测试群或正式群 ID 提交到仓库。
+3. 根据需要配置 `STORE_LOW_STOCK_THRESHOLD=5` 和 `STORE_REPORT_TIMEZONE=Asia/Shanghai`。单站点可通过 `low_stock_threshold` 覆盖库存阈值。更新配置缓存，重启常驻进程，运行默认队列 Worker 和每分钟的 Laravel 调度器。
+
+| 通知 | Shopify | WooCommerce | 统计规则 |
+|---|---|---|---|
+| 新订单 | `orders/create`、`orders/paid` | `order.created` | 每站每订单一次，取先处理到的订单金额 |
+| 低库存 | `inventory_levels/update` | `product.created`、`product.updated` | 已知整数库存小于等于阈值时，每日每商品一次，Shopify 细分到库存项和库位 |
+| 订单异常 | `orders/updated`、`orders/cancelled` 及新订单事件 | `order.updated` 及新订单事件 | 失败、取消、退款、部分退款、付款作废，按订单和状态去重 |
+| 经营日报 | 两平台通用 | 两平台通用 | 按配置时区的接收日汇总去重订单、低库存和异常事件，按币种分别求和 |
+
+日报只统计当前站点和群绑定期间收到的有效事件。新订单金额取十进制字符串或整数，缺失或格式不符时计入待核对笔数。金额未扣退款，未补采漏报的订单，不能替代平台对账单。站点换址或更换接收群后，旧通知不会转发到新群。
+
+调度器每日 09 时起至 23 时整点执行 `store:daily`。前一日有待处理事件时等待下一轮，已生成的日报不会重复创建。手动运行 `php artisan store:daily` 会为所有已开启的站点派发前一日报告，可能向真实群发送消息。
+
+每分钟执行的 `store:notify-recover` 会补派超过五分钟未处理的任务，投递失败分别等待 1、2 分钟再试，最多投递 3 次。重试使用相同的 [飞书消息 UUID](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/create?lang=en-US)，超过平台一小时去重期后仍有重复投递的可能。通过 `store_notifications` 的 `status`、`attempts`、`last_error` 和 `message_id` 检查结果。回调 HTTP 200 不代表飞书已送达，入库异常返回 503。
+
+本地运行 `php vendor/bin/phpunit --filter StoreNotificationTest`。测试模拟签名请求和飞书响应，覆盖数据库队列、跨站点隔离、金额精度、跨日积压、重复消费、失败重试和接收群变更，不会发送真实消息。
+
+若首轮投递已过去 55 分钟且仍未拿到回执，自动重试停止，记录为 `uncertain`，需先核对目标群。日报每次还检查最近 7 天有事件且未生成日报的日期，待对应日期的积压处理完成后补发。更早的日期和历史空白日不自动补发。
+
+#### P1-2 本机联调记录（2026-12-16）
+
+使用 [P1-1B 本机验收](agent-team-pipeline.md) 的临时 WooCommerce 安装和 `review-copy.sqlite`。在 PowerShell 中将 `LISTING_WP_FIXTURE` 设为该安装的根目录，运行以下命令。默认使用模拟飞书，脚本结束后清理本轮 SQLite 副本和临时 HTTP 进程。
+
+```powershell
+php tests/Fixtures/Team/notification-smoke.php
+```
+
+仅在已获授权的测试群复测真实投递。将当前进程的 `NOTICE_TEST_CHAT_ID` 设为目标测试群 ID，在上述命令后追加 `--live-feishu`，会尝试发送四张标有“验收测试”的卡片。不要把群 ID 写进代码。若部分投递失败，先核对群内消息，避免盲目重跑。
+
+脚本复制 WooCommerce 数据库并创建合成商品和订单。通过 `WC_Webhook::deliver` 生成签名和正文，在 WordPress 发出请求前捕获，按原始正文经回环 HTTP 重放到 Laravel 路由。使用独立 SQLite、数据库队列和 Worker。日报通过推进测试进程的日期生成，未改系统时间。
+
+| 检查项 | 实测结果 |
+|---|---|
+| 回调与去重 | 3 条有效事件入库，3 次重复回调均识别为重复，1 条修改正文的请求验签失败 |
+| 新订单 | 订单 1011，USD 20.00 |
+| 库存预警 | 商品 1010，库存 3，阈值 5 |
+| 订单异常 | 订单 1011 支付失败 |
+| 经营日报 | 同一日期执行两次仅生成 1 份，新增订单、低库存和异常各 1，订单总额 USD 20.00，包含该笔未支付订单 |
+| 真实投递 | 授权测试群 4 次发送均首次成功，返回 4 个不同消息 ID，无剩余作业和失败作业 |
+
+测试前后 `review-copy.sqlite` 的 SHA-256 一致。未验证真实 Shopify 店铺、外网回调、平台自动订阅和定时器在次日 09 时自然触发。消息 ID 证明飞书接口受理，未核验群成员已读状态。
 
 ## 5. 多站点：新增一个站点
 

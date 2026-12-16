@@ -16,9 +16,8 @@ use Illuminate\Support\Facades\Log;
  *
  * 设计原则：
  *   - 3 秒内返回 200（Webhook 端不关心异步结果，重发靠 event_id 幂等处理）
- *   - 不抛异常，任何异常都 catch 后返回 200 + 记日志
- *   - 验签失败返回 200（避免 Webhook 端重试浪费流量），但 StoreWebhookHandler
- *     内部会记 verified=false 不进队列
+ *   - 回调落库失败返回 503，允许平台重试。落库后由本地队列恢复。
+ *   - 验签失败返回 200，仅记录站点标识，不接收未验证的正文。
  */
 class WebhookController extends Controller
 {
@@ -30,12 +29,11 @@ class WebhookController extends Controller
      * 处理独立站 Webhook 回调。
      *
      * 提取 topic 与请求头后交给 StoreWebhookHandler 统一验签、幂等与入队；
-     * 任何异常都捕获并返回 200，避免触发平台重试放大流量。
      *
      * @param  Request  $request  原始请求
      * @param  string  $provider  平台标识：shopify | woocommerce
      * @param  string  $storeName  站点名称，对应 services.php sites[].name
-     * @return JsonResponse 已处理 200；未匹配站点/topic 404；异常兜底 200
+     * @return JsonResponse 已接收 200；未匹配站点 404；内部异常 503
      */
     public function __invoke(Request $request, string $provider, string $storeName): JsonResponse
     {
@@ -77,12 +75,10 @@ class WebhookController extends Controller
             Log::channel('agent')->error('webhook_controller_exception', [
                 'provider' => $provider,
                 'store_name' => $storeName,
-                'error' => $e->getMessage(),
+                'error' => $e::class,
             ]);
 
-            // 500 会让 Shopify/WooCommerce 重试 19 次以上，
-            // 我们内部已经有幂等保护了，这里返回 200 避免放大问题
-            return response()->json(['ok' => true, 'processed' => false, 'reason' => 'exception']);
+            return response()->json(['ok' => false, 'processed' => false, 'reason' => 'exception'], 503);
         }
     }
 }

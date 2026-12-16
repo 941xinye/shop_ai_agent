@@ -82,6 +82,8 @@ return [
     'store' => [
         'default' => env('STORE_DEFAULT', null), // 默认选中站点名；null = 首次使用需手动选
         'cache_enabled' => (bool) env('STORE_CACHE_ENABLED', true),
+        'low_stock_threshold' => (int) env('STORE_LOW_STOCK_THRESHOLD', 5),
+        'report_timezone' => env('STORE_REPORT_TIMEZONE', 'Asia/Shanghai'),
 
         // 出网代理：直连独立站被重置时启用（如 QuickQ 的本地 HTTP 代理）
         'proxy' => env('STORE_HTTP_PROXY') ?: null,
@@ -111,6 +113,7 @@ return [
                 'api_version' => env('SHOPIFY_API_VERSION', '2024-01'),
                 'timeout' => (int) env('SHOPIFY_TIMEOUT', 15),
                 'webhook_secret' => env('SHOPIFY_US_WEBHOOK_SECRET'),
+                'notification_chat_id' => env('SHOPIFY_US_NOTIFICATION_CHAT_ID'),
             ],
 
             // Shopify 示例 —— 欧洲站
@@ -126,6 +129,7 @@ return [
                 'api_version' => env('SHOPIFY_API_VERSION', '2024-01'),
                 'timeout' => (int) env('SHOPIFY_TIMEOUT', 15),
                 'webhook_secret' => env('SHOPIFY_EU_WEBHOOK_SECRET'),
+                'notification_chat_id' => env('SHOPIFY_EU_NOTIFICATION_CHAT_ID'),
             ],
 
             // WooCommerce 示例 —— 日本站
@@ -139,6 +143,7 @@ return [
                 'consumer_secret' => env('WOOCOMMERCE_JP_SECRET'),
                 'timeout' => (int) env('WOOCOMMERCE_TIMEOUT', 15),
                 'webhook_secret' => env('WOOCOMMERCE_JP_WEBHOOK_SECRET'),
+                'notification_chat_id' => env('WOOCOMMERCE_JP_NOTIFICATION_CHAT_ID'),
             ],
         ], $generatedStoreSites),
     ],

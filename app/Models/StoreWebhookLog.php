@@ -23,6 +23,8 @@ class StoreWebhookLog extends Model
         'topic',        // 事件主题（如 orders/create）
         'event_id',     // 事件唯一 ID（用于幂等去重），生成规则见 makeEventId()
         'verified',     // 签名校验是否通过
+        'route_hash',
+        'dispatched_at',
         'processed',    // 是否已被 StoreWebhookJob 消费处理
         'payload_json', // 原始请求体（JSON 解码后的数组）
         'ip',           // 来源 IP
@@ -39,19 +41,11 @@ class StoreWebhookLog extends Model
         ];
     }
 
-    /**
-     * 生成事件唯一 ID。
-     * - Shopify 自带 X-Shopify-Webhook-Id，直接用
-     * - WooCommerce 没内置 ID，用 provider + topic + payload 指纹兜底
-     */
-    public static function makeEventId(string $provider, string $topic, array $headers, string $rawBody): string
+    public static function makeEventId(string $store, string $provider, string $origin, string $topic, array $headers, string $rawBody): string
     {
-        // Shopify
-        if (isset($headers['x-shopify-webhook-id'])) {
-            return 'shopify_'.$headers['x-shopify-webhook-id'];
-        }
+        $id = $provider === 'shopify' ? ($headers['x-shopify-event-id'] ?? $headers['x-shopify-webhook-id'] ?? '')
+            : ($headers['x-wc-webhook-delivery-id'] ?? '');
 
-        // WooCommerce 兜底：topic + payload hash
-        return $provider.'_'.$topic.'_'.sha1($rawBody);
+        return hash('sha256', serialize([$store, $provider, rtrim($origin, '/'), $topic, $id ?: hash('sha256', $rawBody)]));
     }
 }

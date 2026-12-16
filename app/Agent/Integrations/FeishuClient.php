@@ -104,9 +104,9 @@ class FeishuClient
      * @param  array<string, mixed>  $card
      * @return array<string, mixed>
      */
-    public function sendCard(string $chatId, array $card): array
+    public function sendCard(string $chatId, array $card, ?string $uuid = null): array
     {
-        return $this->send($chatId, 'interactive', $card);
+        return $this->send($chatId, 'interactive', $card, $uuid);
     }
 
     public function updateCard(string $messageId, array $card): array
@@ -134,10 +134,11 @@ class FeishuClient
      * @param  array<string, mixed>  $content
      * @return array<string, mixed>
      */
-    private function send(string $chatId, string $msgType, array $content): array
+    private function send(string $chatId, string $msgType, array $content, ?string $uuid = null): array
     {
         return $this->post('/open-apis/im/v1/messages?receive_id_type=chat_id', [
             'receive_id' => $chatId,
+            ...($uuid === null ? [] : ['uuid' => $uuid]),
             'msg_type' => $msgType,
             'content' => json_encode($content, JSON_UNESCAPED_UNICODE),
         ]);
