@@ -37,6 +37,16 @@ final class ListingChange
 
     public function prepare(object $task, array $site, array $current, array $draft): array
     {
+        $after = $this->validatedFields($task, $site, $current, $draft);
+        if ($after === $current['fields']) {
+            throw new DomainException('无可写入差异或包含短代码。');
+        }
+
+        return ['id' => $draft['product']['id'], 'version' => $current['version'], 'before' => $current['fields'], 'after' => $after];
+    }
+
+    public function validatedFields(object $task, array $site, array $current, array $draft): array
+    {
         $product = $this->checkProduct($task, $draft, $current['product']);
         ProductBrief::requireReady($draft['brief'] ?? []);
         $brief = ProductBrief::build($product, $site, [], $task->locale);
@@ -48,10 +58,10 @@ final class ListingChange
             throw new DomainException('草稿未通过复核。');
         }
         $after = ['name' => $listing['titles'][0], 'short_description' => $listing['short_description'], 'description' => $draft['description_html']];
-        if ($after === $current['fields'] || preg_match('/\[[a-zA-Z_][^\]]*\]/u', implode("\n", $after))) {
+        if (preg_match('/\[[a-zA-Z_][^\]]*\]/u', implode("\n", $after))) {
             throw new DomainException('无可写入差异或包含短代码。');
         }
 
-        return ['id' => $product['id'], 'version' => $current['version'], 'before' => $current['fields'], 'after' => $after];
+        return $after;
     }
 }

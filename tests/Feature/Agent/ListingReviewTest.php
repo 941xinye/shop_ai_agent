@@ -5,6 +5,7 @@ namespace Tests\Feature\Agent;
 use App\Agent\Integrations\FeishuBot;
 use App\Agent\Integrations\FeishuClient;
 use App\Agent\Integrations\StoreRegistry;
+use App\Agent\Team\ArticleReview;
 use App\Agent\Team\ContentWriter;
 use App\Agent\Team\Contracts\ProductBrief;
 use App\Agent\Team\ListingDraft;
@@ -12,9 +13,11 @@ use App\Agent\Team\ListingReview;
 use App\Agent\Team\TeamCard;
 use App\Jobs\ProcessListingReview;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Symfony\Component\Process\Process;
 use Tests\Fixtures\Team\Listing;
 use Tests\TestCase;
@@ -28,6 +31,8 @@ class ListingReviewTest extends TestCase
     private string $review;
 
     private int $writes = 0;
+
+    private bool $articleTimeout = false;
 
     private bool $timeout = false;
 
@@ -51,6 +56,22 @@ class ListingReviewTest extends TestCase
             'short_description' => 'Old summary', 'description' => '<p>Original</p>', 'attributes' => array_map(fn ($name, $value) => ['name' => $name, 'options' => [$value], 'visible' => true],
                 ['Weight', 'Case', 'Band', 'Color'], ['50g', 'Steel', 'Cotton', 'Green'])];
         Http::fake(['shop.test/*' => function ($request) {
+            if ($request->method() === 'POST') {
+                $this->assertSame('https://shop.test/wp-json/wp/v2/posts', $request->url());
+                $this->assertSame('draft', $request['status']);
+                $this->assertStringContainsString('50g', $request['content']);
+                if ($this->articleTimeout) {
+                    throw new ConnectionException('timeout');
+                }
+                if ($dir = getenv('LISTING_WP_FIXTURE')) {
+                    $process = new Process([PHP_BINARY, '-d', 'memory_limit=512M', base_path('tests/Fixtures/Team/woo-review.php'), 'article'], $dir);
+                    $process->setInput(json_encode($request->data(), JSON_THROW_ON_ERROR))->mustRun();
+
+                    return Http::response(json_decode($process->getOutput(), true, flags: JSON_THROW_ON_ERROR), 201);
+                }
+
+                return Http::response(['id' => 41, 'status' => 'draft'], 201);
+            }
             if ($request->method() === 'PUT') {
                 $this->writes++;
                 $this->assertSame(['name', 'short_description', 'description'], array_keys($request->data()));
@@ -148,6 +169,63 @@ class ListingReviewTest extends TestCase
         }
         $this->assertDatabaseHas('listing_reviews', ['status' => 'rolled_back']);
         $this->assertDatabaseHas('listing_review_events', ['actor' => 'reviewer', 'status' => 'applied']);
+    }
+
+    public function test_article_requires_fresh_owner_approval_and_never_reposts(): void
+    {
+        $this->pending();
+        $this->artisan('team:evidence T1')->expectsOutputToContain('pending')->assertSuccessful();
+        config(['team.wordpress' => ['store' => 'test', 'user' => 'editor', 'password' => 'fixture']]);
+        $service = app(ArticleReview::class);
+        $owner = ['session_id' => 'session', 'requester_id' => 'owner', 'chat_id' => 'group'];
+        $this->assertStringContainsString('权限', $service->handle('文章预览', 'T1', $owner));
+        config(['services.store.sites.0.listing_approvers' => ['owner']]);
+        $preview = fn () => str($service->handle('文章预览', 'T1', $owner))->afterLast('批准文章 ')->toString();
+        $args = $preview();
+        $this->assertStringStartsWith('T1 ', $args);
+        $this->travel(31)->minutes();
+        $this->assertStringContainsString('过期', $service->handle('批准文章', $args, $owner));
+        $args = $preview();
+        $this->assertStringContainsString('权限', $service->handle('批准文章', $args, ['chat_id' => 'other'] + $owner));
+        for ($i = 0; $i < 2; $i++) {
+            $this->assertStringStartsWith('WordPress 草稿已创建 #', $service->handle('批准文章', $args, $owner));
+        }
+        $this->assertCount(1, Http::recorded(fn ($request) => $request->method() === 'POST'));
+    }
+
+    public function test_article_timeout_never_replays_an_uncertain_write(): void
+    {
+        $this->pending();
+        $this->articleTimeout = true;
+        config(['team.wordpress' => ['store' => 'test', 'user' => 'editor', 'password' => 'fixture'], 'services.store.sites.0.listing_approvers' => ['owner']]);
+        $service = app(ArticleReview::class);
+        $owner = ['session_id' => 'session', 'requester_id' => 'owner', 'chat_id' => 'group'];
+        $args = str($service->handle('文章预览', 'T1', $owner))->afterLast('批准文章 ')->toString();
+        $this->assertStringContainsString('结果未知', $service->handle('批准文章', $args, $owner));
+        $this->assertStringContainsString('禁止重复', $service->handle('批准文章', $args, $owner));
+        $this->assertStringContainsString('禁止重复', $service->handle('文章预览', 'T1', $owner));
+        $this->assertDatabaseHas('article_reviews', ['status' => 'writing']);
+    }
+
+    public function test_media_is_private_versioned_and_requires_review(): void
+    {
+        $this->pending();
+        $disk = Storage::fake('team');
+        $this->artisan('team:media T1')->assertSuccessful();
+        $folder = $disk->directories('T1/media')[0];
+        $plan = json_decode($disk->get("$folder/storyboard.json"), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertTrue($plan['review_required']);
+        $this->assertCount(9, $plan['shots']);
+        $this->assertStringContainsString('50g', $disk->get("$folder/social.txt"));
+        $this->assertStringContainsString('00:00:27,000', $disk->get("$folder/captions.srt"));
+        $this->artisan('team:media T1 --video')->assertFailed();
+        $this->assertCount(1, $disk->directories('T1/media'));
+        if ($file = getenv('TEAM_TEST_PHOTO')) {
+            $this->artisan('team:media', ['task' => 'T1', '--photo' => [$file], '--video' => true])->assertSuccessful();
+            $other = array_values(array_diff($disk->directories('T1/media'), [$folder]))[0];
+            $this->assertCount(14, $disk->files($other));
+            $this->assertSame('ftyp', substr($disk->get("$other/social.mp4"), 4, 4));
+        }
     }
 
     public function test_rejection_does_not_write(): void

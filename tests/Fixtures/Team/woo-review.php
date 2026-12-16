@@ -31,6 +31,21 @@ if (! defined('FQDB') || realpath(FQDB) !== DB_PATH || ! WP_HTTP_BLOCK_EXTERNAL)
     exit(2);
 }
 wp_set_current_user(1);
+if (($argv[1] ?? '') === 'article') {
+    $post = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
+    if (($post['status'] ?? null) !== 'draft' || array_diff(array_keys($post), ['title', 'content', 'status'])) {
+        exit(4);
+    }
+    $request = new WP_REST_Request('POST', '/wp/v2/posts');
+    $request->set_body_params($post);
+    $response = rest_do_request($request);
+    $id = $response->get_data()['id'] ?? 0;
+    if ($response->get_status() !== 201 || ! $id || get_post_status($id) !== 'draft' || ! str_contains(get_post_field('post_content', $id), '50g')) {
+        exit(5);
+    }
+    echo json_encode(['id' => $id, 'status' => 'draft'], JSON_THROW_ON_ERROR);
+    exit;
+}
 $createWatch = static function (string $sku, ?string $weight): int {
     $product = new WC_Product_Simple;
     $product->set_sku($sku);

@@ -26,3 +26,21 @@
 3. 第三周推进 1B，加入评论统计、Product Brief、参数溯源、禁用词和堆砌检查。接着验证商品草稿和主动通知。
 
 先以实际可用草稿和可浏览测试站衡量效果。社媒发布、图片视频生成、广告调价、大规模框架重构和可视化编排后置。外部写入需人工审批。
+
+## P3 本地验收与操作入口
+
+以下能力复用已完成的 GEO 任务。部署前安装锁定依赖、执行 `php artisan migrate --force` 并重启相关队列消费者。需要使用飞书命令时同步更新处理消息的实例。
+
+| 入口 | 用法与边界 |
+|---|---|
+| 验收记录 | `php artisan team:evidence 任务号` 输出 JSON，包含时间、子任务、模型计量和商品审批事件。真人验收需另附飞书截图与店铺回读。 |
+| 文章草稿 | 在原飞书会话发送“文章预览 任务号”，核对全文后按提示发送“批准文章 任务号 审批码”。发起人必须同时是该测试站的 listing_approvers 成员。重复预览会替换旧码，30 分钟失效。只写 draft，正式发布仍需另行审批。 |
+| 九图与短视频 | `php artisan team:media 任务号 --photo=front.jpg --photo=detail.png --video` 按顺序循环使用 1 至 9 张授权照片。省略 --video 只做图文，省略照片和视频则只输出策划、文案、配音稿与字幕。每次写入独立的 storage/app/team/任务号/media/版本号 目录，须人工复核，无自动发布。 |
+| 广告诊断 | `php artisan team:ads report.csv` 逐行输出只读 JSON 建议。UTF-8 表头为 `sku,impressions,clicks,orders,spend,revenue,margin_pct`。每行代表同币种、同归因窗口的独立样本，订单数不超过点击数。剔除商品成本、税费、平台费等非广告成本后利润率为 25% 时填 25。CTR 和 ACOS 输出小数比率，分母为零时输出 null。阈值见 config/team.php。 |
+
+### 配置与故障处理
+
+- WordPress 仅绑定一个 HTTPS WooCommerce 测试站。TEAM_WP_STORE 填现有站点标识，TEAM_WP_USER 和 TEAM_WP_APP_PASSWORD 填具备创建草稿权限的独立用户和应用密码。保留商品读取凭据。若写入超时，系统保留 writing 状态并阻止重发。按任务、标题和时间核对 WordPress 后台，确认结果后再人工处理记录。
+- 本地制图需 PHP GD 与 FreeType，TEAM_MEDIA_FONT 指向覆盖文案语言的字体文件。TEAM_FFMPEG 指向支持 libx264 的可执行文件。成片为 9 个三秒镜头、720×1280、无声 MP4。照片不足时画面会重复，细节镜头做中心裁切。此实现不调用云端图生图、视频生成或社媒发布接口。
+- 复验可运行 `php vendor/bin/phpunit --filter ListingReviewTest` 和 `php vendor/bin/phpunit --filter AdMetricsTest`。设置 TEAM_TEST_PHOTO 为本地测试图路径会附加真实制图及编码检查。设置 LISTING_WP_FIXTURE 时必须使用可信、可丢弃的测试站副本，测试会写入该副本的 review-copy.sqlite。
+- 本轮在本地副本内调用 WooCommerce 与 WordPress REST 控制器，验证商品写入、回读、回滚和文章草稿保存。飞书发送了一张真实回放卡片。入站事件、审批操作、HTTP 传输和模型输出仍为模拟，未验证真人长连接操作或远端鉴权。

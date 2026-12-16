@@ -15,13 +15,15 @@ class ContentTasks
 
     public function handleText(string $text, string $session, string $chat, string $user, string $message): bool
     {
-        if (! preg_match('/^(内容矩阵|任务状态|取消任务|商品体检|批量草稿|批次状态|取消批次|任务中心|任务详情|重试任务)(?:\s+(.+))?$/us', trim($text), $matches)) {
+        if (! preg_match('/^(文章预览|批准文章|内容矩阵|任务状态|取消任务|商品体检|批量草稿|批次状态|取消批次|任务中心|任务详情|重试任务)(?:\s+(.+))?$/us', trim($text), $matches)) {
             return false;
         }
         $args = $matches[2] ?? '';
         $owner = ['session_id' => $session, 'chat_id' => $chat, 'requester_id' => $user];
         if ($chat === '' || in_array($user, ['', 'unknown'], true)) {
             $reply = '缺少发起人或会话信息。';
+        } elseif (in_array($matches[1], ['文章预览', '批准文章'], true)) {
+            $reply = app(ArticleReview::class)->handle($matches[1], $args, $owner);
         } elseif (in_array($matches[1], ['任务中心', '任务详情', '重试任务'], true)) {
             $reply = (new TaskCenter($this->stores))->handle($matches[1], $args, $owner, $message);
         } elseif (in_array($matches[1], ['商品体检', '批量草稿', '批次状态', '取消批次'], true)) {
