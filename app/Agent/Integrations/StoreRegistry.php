@@ -3,6 +3,7 @@
 namespace App\Agent\Integrations;
 
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
 
 /**
  * 独立站注册表 —— 加载多站点配置、工厂化创建 Provider、按名称查找。
@@ -17,12 +18,10 @@ use Illuminate\Support\Facades\Cache;
  */
 class StoreRegistry
 {
-    /** @var array<int, array<string, mixed>> 配置里的原始站点定义 */
-    private array $siteConfigs;
-
-    public function __construct()
+    /** The registry is a singleton. Never retain an earlier in-process approval policy. */
+    private function siteConfigs(): array
     {
-        $this->siteConfigs = config('services.store.sites', []);
+        return config('services.store.sites', []);
     }
 
     /**
@@ -39,7 +38,7 @@ class StoreRegistry
                 'driver' => (string) ($site['driver'] ?? 'mock'),
                 'currency' => (string) ($site['currency'] ?? 'USD'),
             ],
-            $this->siteConfigs,
+            $this->siteConfigs(),
         ));
     }
 
@@ -50,7 +49,7 @@ class StoreRegistry
      */
     public function find(string $name): ?array
     {
-        foreach ($this->siteConfigs as $site) {
+        foreach ($this->siteConfigs() as $site) {
             if ((string) ($site['name'] ?? '') === $name) {
                 return $site;
             }
@@ -72,14 +71,14 @@ class StoreRegistry
         }
 
         // 精确匹配 name
-        foreach ($this->siteConfigs as $site) {
+        foreach ($this->siteConfigs() as $site) {
             if (mb_strtolower((string) ($site['name'] ?? '')) === $query) {
                 return $site;
             }
         }
 
         // label 包含匹配
-        foreach ($this->siteConfigs as $site) {
+        foreach ($this->siteConfigs() as $site) {
             if (mb_strpos(mb_strtolower((string) ($site['label'] ?? '')), $query) !== false) {
                 return $site;
             }
@@ -119,11 +118,7 @@ class StoreRegistry
      */
     public function clearCache(string $name): void
     {
-        // CacheStoreProvider 用了 "store:{name}:" 前缀
-        Cache::tags(["store:{$name}"])->flush();
-
-        // fallback：用 key 模式清除（database/file 驱动不支持 tag）
-        Cache::forget("store:{$name}:StoreProviderInterface:getProducts");
+        Cache::forever("store:{$name}:version", (string) Str::uuid());
     }
 
     /** 站点出网代理（如本地 QuickQ），未配置时返回 null。 */
@@ -162,6 +157,7 @@ class StoreRegistry
             storeUrl: (string) ($site['url'] ?? ''),
             consumerKey: (string) ($site['consumer_key'] ?? ''),
             consumerSecret: (string) ($site['consumer_secret'] ?? ''),
+            allowListingReview: ($site['environment'] ?? '') === 'test' && ! empty($site['listing_approvers']) && is_array($site['listing_approvers']),
             timeout: (int) ($site['timeout'] ?? 15),
             proxy: $this->proxyUrl(),
         );

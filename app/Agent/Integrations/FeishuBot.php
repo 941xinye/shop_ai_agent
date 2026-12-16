@@ -9,6 +9,7 @@ use App\Agent\EnvironmentSetup\EnvironmentSitesAgent;
 use App\Agent\EnvironmentSetup\SiteBuildAgent;
 use App\Agent\SiteClone\SiteCloneAgent;
 use App\Agent\Team\ContentTasks;
+use App\Agent\Team\ListingReview;
 use App\Jobs\FeishuMessageJob;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -209,6 +210,11 @@ TEXT;
             $value = is_array($value) ? $value : [];
             $action = (string) ($value['action'] ?? '');
             $userId = (string) ($event['operator']['open_id'] ?? 'unknown');
+
+            if (str_starts_with($action, 'listing_')) {
+                return app(ListingReview::class)->action($value, $userId,
+                    (string) ($event['context']['open_chat_id'] ?? ''), (string) ($event['context']['open_message_id'] ?? ''));
+            }
 
             if (str_starts_with($action, 'menu_')) {
                 if (! $this->claimEvent($header)) {

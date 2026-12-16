@@ -4,6 +4,16 @@ namespace App\Agent\Team\Compliance;
 
 final class ComplianceGuard
 {
+    public static function verifyFacts(array $brief): void
+    {
+        $facts = implode("\n", [$brief['product_name'], ...$brief['spec_table'], $brief['package_content'], $brief['warranty']]);
+        $errors = array_merge(self::scan($facts, $brief['forbidden_words'])['errors'],
+            self::checkReferences($facts, $brief['authorized_brands'], $brief['usage_scope_confirmed'], $brief));
+        if ($errors) {
+            throw new \DomainException('[INPUT_REVIEW] 请核实商品资料：'.implode(', ', array_unique($errors)));
+        }
+    }
+
     public static function checkReferences(string $text, array $brands, array $scenes, array $brief): array
     {
         $errors = [];

@@ -18,7 +18,7 @@ class TeamCard
             if (! $task) {
                 return;
             }
-            $card = $this->build($task);
+            $card = $this->build($task, $replyTo === null);
             if ($replyTo !== null) {
                 $this->client->replyCard($replyTo, $card);
 
@@ -43,13 +43,21 @@ class TeamCard
         });
     }
 
-    private function build(object $task): array
+    private function build(object $task, bool $primary): array
     {
         $labels = ['pending' => '排队中', 'running' => '执行中', 'succeeded' => '已完成', 'cancelled' => '已取消', 'failed' => '失败'];
         $names = ['lead' => '任务规划', 'product' => '读取商品', 'voc' => '评论分析', 'geo' => '生成草稿'];
         $steps = DB::table('team_subtasks')->where('task_id', $task->id)->orderBy('step_no')->get();
         $details = [];
         $lines = [];
+        $review = null;
+        $canRequest = false;
+        if ($task->status === 'succeeded') {
+            $review = DB::table('listing_reviews as r')->join('listing_review_events as e', 'r.id', '=', 'e.review_id')
+                ->where('r.task_id', $task->id)->where('e.status', 'requested')->orderByDesc('e.id')->first(['r.id', 'r.status', 'r.expires_at']);
+            $canRequest = $primary && (! $review || in_array($review->status, ['expired', 'failed', 'conflict'], true))
+                && app(ListingReview::class)->site($task->store_name);
+        }
         foreach ($steps as $step) {
             $deps = json_decode($step->depends_on, true);
             $prefix = $step->step_no ? $step->step_no.'. ' : '';
@@ -71,10 +79,13 @@ class TeamCard
                 if (isset($data['compliance_scan'])) {
                     $details[] = '标题 '.mb_strlen($data['title']).' 字符 · 基础扫描'.$data['compliance_scan']['result'].'，需人工审核';
                 }
-                $details[] = "草稿 · 待人工审核，未发布\n".$data['draft'];
+                $details[] = ($review ? '原始草稿' : '草稿 · 待人工审核，未发布')."\n".$data['draft'];
             }
         }
         $sections = ["{$task->store_name} / {$task->sku}\n{$task->task_no}", implode("\n", $lines)];
+        if ($review) {
+            $sections[] = "测试站审批 {$review->id}\n".ListingReviewCard::label($review->status);
+        }
         if ($task->error) {
             $sections[] = $task->error;
         }
@@ -88,6 +99,10 @@ class TeamCard
             foreach (mb_str_split($section, 1500) as $text) {
                 $elements[] = ['tag' => 'div', 'text' => ['tag' => 'plain_text', 'content' => $text]];
             }
+        }
+
+        if ($canRequest && isset($data['product']['id']) && ($data['brief']['ready_for_downstream'] ?? false)) {
+            $elements[] = ['tag' => 'action', 'actions' => [ListingReviewCard::button('申请测试站审批', 'request', $task->task_no)]];
         }
 
         return ['config' => ['wide_screen_mode' => true, 'update_multi' => true],

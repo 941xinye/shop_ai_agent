@@ -3,6 +3,7 @@
 namespace App\Agent\Tools;
 
 use App\Agent\Integrations\CurrentStoreManager;
+use Illuminate\Http\Client\ConnectionException;
 
 /**
  * 搜索商品工具 —— 按关键字搜索当前独立站的商品，返回匹配商品列表。
@@ -83,7 +84,14 @@ class SearchProductTool implements ContextAwareToolInterface, ToolInterface
             return $this->noStoreSelected();
         }
 
-        $result = $provider->getProducts(['keyword' => $keyword, 'limit' => 10]);
+        try {
+            $result = $provider->getProducts(['keyword' => $keyword, 'limit' => 10]);
+        } catch (ConnectionException) {
+            return ['error' => '店铺连接失败，请稍后重试'];
+        }
+        if (isset($result['error'])) {
+            return ['error' => '商品查询失败，请检查店铺接口和读取权限后重试'];
+        }
         $products = $result['products'] ?? [];
 
         // 无匹配商品：返回空列表与提示信息
@@ -102,7 +110,8 @@ class SearchProductTool implements ContextAwareToolInterface, ToolInterface
                 'category' => (string) ($p['category'] ?? ''),
                 'price' => (float) ($p['price'] ?? 0),
                 'currency' => (string) ($p['currency'] ?? 'USD'),
-                'stock' => (int) ($p['stock'] ?? 0),
+                'stock' => isset($p['stock']) ? (int) $p['stock'] : null,
+                'stock_status' => $p['stock_status'] ?? null,
                 'image_url' => $p['image_url'] ?? null,
             ];
         }, $products);

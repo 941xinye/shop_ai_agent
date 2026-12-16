@@ -34,6 +34,24 @@ class FeishuWebhookTest extends TestCase
         Cache::flush();
     }
 
+    public function test_listing_callbacks_require_authentication_even_in_local_mode(): void
+    {
+        $card = ['header' => ['event_type' => 'card.action.trigger', 'token' => self::TOKEN],
+            'event' => ['action' => ['value' => ['action' => 'listing_approve']]]];
+        config(['services.feishu.verification_token' => '']);
+        $this->postJson('/webhook/feishu/card', $card)->assertForbidden();
+        config(['services.feishu.verification_token' => self::TOKEN]);
+        $this->postJson('/webhook/feishu/card', $card)->assertOk()->assertJsonPath('toast.type', 'error');
+        config(['services.feishu.encrypt_key' => 'key']);
+        $this->postJson('/webhook/feishu/card', $card)->assertForbidden();
+        $timestamp = (string) time();
+        $headers = ['X-Lark-Request-Timestamp' => $timestamp, 'X-Lark-Request-Nonce' => 'nonce',
+            'X-Lark-Signature' => hash('sha256', $timestamp.'noncekey'.json_encode($card))];
+        $this->postJson('/webhook/feishu/card', $card, $headers)->assertOk()->assertJsonPath('toast.type', 'error');
+        $headers['X-Lark-Signature'] = 'bad';
+        $this->postJson('/webhook/feishu/card', $card, $headers)->assertForbidden();
+    }
+
     public function test_url_verification_echoes_the_challenge(): void
     {
         $this->postJson('/webhook/feishu', [

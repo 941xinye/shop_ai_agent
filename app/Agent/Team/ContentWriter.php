@@ -79,6 +79,11 @@ class ContentWriter
 
     public function product(object $task): array
     {
+        return $this->snapshot($task, $this->currentProduct($task));
+    }
+
+    public function currentProduct(object $task): array
+    {
         try {
             $product = $this->stores->wooCommerceFor($task->store_name)?->getProductBySku($task->sku);
         } catch (ConnectionException) {
@@ -97,6 +102,12 @@ class ContentWriter
                 default => '店铺商品接口异常，请稍后重试。',
             });
         }
+
+        return $product;
+    }
+
+    public function snapshot(object $task, array $product): array
+    {
         $specs = [];
         foreach ($product['attributes'] as $attr) {
             if ($attr['visible'] && $attr['options']) {
@@ -107,7 +118,7 @@ class ContentWriter
             throw new DomainException('[INPUT_MISSING] 请补齐商品名称和公开属性后重新提交。');
         }
 
-        return ['name' => $product['name'], 'specs' => $specs, 'permalink' => ReviewSource::publicUrl($product['permalink']), 'sku' => $task->sku, 'store' => $task->store_name];
+        return ['id' => $product['id'], 'name' => $product['name'], 'specs' => $specs, 'permalink' => ReviewSource::publicUrl($product['permalink']), 'sku' => $task->sku, 'store' => $task->store_name];
     }
 
     public function article(object $task, array $voc, callable $active, ?array $product = null): array
@@ -123,12 +134,7 @@ class ContentWriter
             throw new DomainException('站点已变更，请重新提交。');
         }
         $brief = ProductBrief::build($product, $site, $voc['issues'], $task->locale);
-        $facts = implode("\n", [$brief['product_name'], ...$specs, $brief['package_content'], $brief['warranty']]);
-        $factErrors = array_merge(ComplianceGuard::scan($facts, $brief['forbidden_words'])['errors'],
-            ComplianceGuard::checkReferences($facts, $brief['authorized_brands'], $brief['usage_scope_confirmed'], $brief));
-        if ($factErrors) {
-            throw new DomainException('[INPUT_REVIEW] 请核实商品资料：'.implode(', ', array_unique($factErrors)));
-        }
+        ComplianceGuard::verifyFacts($brief);
         $input = ['locale' => $task->locale, 'name' => $product['name'], 'specs' => $specs, 'voc' => $voc,
             'forbidden_words' => $brief['forbidden_words'], 'usage_scope_confirmed' => $brief['usage_scope_confirmed'],
             'authorized_brands' => $brief['authorized_brands']];

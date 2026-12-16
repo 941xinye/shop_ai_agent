@@ -11,6 +11,7 @@ use App\Agent\Tools\QueryLogisticsTool;
 use App\Agent\Tools\QueryOrderTool;
 use App\Agent\Tools\SearchProductTool;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class BusinessToolsTest extends TestCase
@@ -64,6 +65,20 @@ class BusinessToolsTest extends TestCase
             'category' => '服饰',
             'policy' => '暂无该品类退货政策',
         ], (new GetReturnPolicyTool)->execute(['category' => '服饰']));
+    }
+
+    public function test_search_does_not_cache_or_disguise_an_api_error_as_no_matches(): void
+    {
+        config(['services.store.sites' => [['name' => 'demo', 'driver' => 'woocommerce', 'url' => 'https://shop.test']], 'services.store.cache_enabled' => true]);
+        Http::fakeSequence()->push('denied', 403)->push([['id' => 7, 'sku' => 'A']]);
+        $stores = new CurrentStoreManager(new StoreRegistry);
+        $stores->set(self::SESSION, 'demo');
+        $tool = new SearchProductTool($stores);
+        $first = $tool->executeWithContext(['keyword' => 'A'], self::SESSION);
+        $this->assertArrayHasKey('error', $first);
+        $this->assertArrayNotHasKey('count', $first);
+        $this->assertSame(1, $tool->executeWithContext(['keyword' => 'A'], self::SESSION)['count']);
+        Http::assertSentCount(2);
     }
 
     public function test_product_search_matches_english_aliases_without_exposing_keywords(): void

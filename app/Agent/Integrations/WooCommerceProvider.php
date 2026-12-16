@@ -2,6 +2,7 @@
 
 namespace App\Agent\Integrations;
 
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 
 /**
@@ -18,11 +19,67 @@ class WooCommerceProvider implements StoreProviderInterface
         private readonly string $consumerSecret,
         private readonly int $timeout = 15,
         private readonly ?string $proxy = null, // 出网代理，如 http://127.0.0.1:8800
+        private readonly bool $allowListingReview = false,
     ) {}
 
     private function baseUrl(): string
     {
         return rtrim($this->storeUrl, '/').'/wp-json/wc/v3';
+    }
+
+    // Use edit context so that the comparison and backup contain stored HTML, not rendered output.
+    public function listingForReview(string $id): array
+    {
+        $response = $this->listingRequest($id)->get($this->baseUrl().'/products/'.$id, ['context' => 'edit']);
+        if (! $response->successful()) {
+            throw new \DomainException('商品读取失败。');
+        }
+
+        return $this->listingState($id, $response->json());
+    }
+
+    private function listingState(string $id, mixed $raw): array
+    {
+        if (! is_array($raw) || (string) ($raw['id'] ?? '') !== $id || ($raw['status'] ?? '') !== 'publish'
+            || ! is_string($raw['name'] ?? null) || ! is_string($raw['description'] ?? null) || ! is_string($raw['short_description'] ?? null)
+            || empty($raw['date_modified_gmt'])) {
+            throw new \DomainException('商品不可用或缺少版本信息。');
+        }
+        $fields = ['name' => $raw['name'], 'short_description' => $raw['short_description'], 'description' => $raw['description']];
+        // WooCommerce timestamps have second precision. Track non-copy fields separately
+        // so a concurrent change cannot become the baseline for a later rollback.
+        $metadata = [];
+        foreach (['sku', 'type', 'attributes', 'regular_price', 'sale_price', 'manage_stock', 'stock_quantity', 'stock_status'] as $key) {
+            $metadata[$key] = $raw[$key] ?? null;
+        }
+        $revision = hash('sha256', json_encode([$id, $metadata], JSON_THROW_ON_ERROR));
+
+        return ['product' => $this->mapProduct($raw), 'fields' => $fields, 'revision' => $revision,
+            'version' => hash('sha256', json_encode([$revision, $raw['date_modified_gmt'], $fields], JSON_THROW_ON_ERROR))];
+    }
+
+    public function updateListingText(string $id, array $fields): string
+    {
+        if (count($fields) !== 3 || array_diff(array_keys($fields), ['name', 'short_description', 'description'])
+            || count(array_filter($fields, 'is_string')) !== 3) {
+            throw new \DomainException('只能更新标题、短描述和详情。');
+        }
+        $response = $this->listingRequest($id)->put($this->baseUrl().'/products/'.$id, $fields);
+        if (! $response->successful()) {
+            throw new \RuntimeException('无法确认商品更新。');
+        }
+
+        return $this->listingState($id, $response->json())['version'];
+    }
+
+    private function listingRequest(string $id): PendingRequest
+    {
+        if (! $this->allowListingReview || ! ctype_digit($id) || ! str_starts_with($this->storeUrl, 'https://') || $this->consumerKey === '' || $this->consumerSecret === '') {
+            throw new \DomainException('请检查 HTTPS、商品编号和接口配置。');
+        }
+
+        return Http::withBasicAuth($this->consumerKey, $this->consumerSecret)->withoutRedirecting()
+            ->withOptions(['proxy' => $this->proxy ?: ''])->timeout(min(20, max(1, $this->timeout)))->acceptJson();
     }
 
     /**
@@ -52,10 +109,12 @@ class WooCommerceProvider implements StoreProviderInterface
 
     public function getProducts(array $filters = []): array
     {
-        $params = ['per_page' => (int) ($filters['limit'] ?? 10), 'status' => 'publish'];
+        $limit = max(1, min(100, (int) ($filters['limit'] ?? 10)));
+        $params = ['per_page' => $limit, 'status' => 'publish'];
 
-        if (! empty($filters['keyword'])) {
-            $params['search'] = $filters['keyword'];
+        $keyword = trim((string) ($filters['keyword'] ?? ''));
+        if ($keyword !== '') {
+            $params['search'] = $keyword;
         }
         if (! empty($filters['category'])) {
             $params['category'] = $filters['category'];
@@ -67,7 +126,25 @@ class WooCommerceProvider implements StoreProviderInterface
             return ['products' => [], 'total' => 0, 'error' => $data['error']];
         }
 
+        if (! array_is_list($data) || array_filter($data, fn ($row) => ! is_array($row) || empty($row['id']))) {
+            return ['products' => [], 'total' => 0, 'error' => 'WooCommerce 商品列表格式异常'];
+        }
         $products = array_map($this->mapProduct(...), $data);
+        // WooCommerce text search can miss exact SKUs, including numeric ones with leading zeroes.
+        if ($keyword !== '' && ! str_contains($keyword, ',') && mb_strlen($keyword) <= 128) {
+            $index = array_search($keyword, array_column($products, 'sku'), true);
+            if ($index !== false) {
+                array_unshift($products, array_splice($products, $index, 1)[0]);
+            } else {
+                $match = $this->getProductBySku($keyword, $params['category'] ?? null);
+                if (! isset($match['error'])) {
+                    array_unshift($products, $match);
+                    $products = array_slice($products, 0, $limit);
+                } elseif (($match['code'] ?? '') !== 'sku_not_found') {
+                    return ['products' => [], 'total' => 0, 'error' => $match['error']];
+                }
+            }
+        }
 
         return ['products' => $products, 'total' => count($products)];
     }
@@ -87,13 +164,17 @@ class WooCommerceProvider implements StoreProviderInterface
         return $this->getProductBySku($productId);
     }
 
-    public function getProductBySku(string $productId): array
+    public function getProductBySku(string $productId, string|int|null $category = null): array
     {
-        $list = $this->get('/products', ['sku' => $productId, 'status' => 'publish']);
+        $params = ['sku' => $productId, 'status' => 'publish'];
+        if ($category !== null) {
+            $params['category'] = $category;
+        }
+        $list = $this->get('/products', $params);
         if (isset($list['error'])) {
             return $list;
         }
-        if (! array_is_list($list)) {
+        if (! array_is_list($list) || array_filter($list, fn ($row) => ! is_array($row) || empty($row['id']))) {
             return ['error' => 'WooCommerce 商品列表格式异常'];
         }
         foreach ($list as $p) {
@@ -150,7 +231,8 @@ class WooCommerceProvider implements StoreProviderInterface
             'product_id' => $product['id'],
             'sku' => $product['sku'] ?? '',
             'name' => $product['name'] ?? '',
-            'available' => $product['stock'] ?? 0,
+            'available' => $product['stock'],
+            'stock_status' => $product['stock_status'],
         ];
     }
 
@@ -212,8 +294,8 @@ class WooCommerceProvider implements StoreProviderInterface
     private function mapProduct(array $raw): array
     {
         $stock = 0;
-        if (($raw['stock_status'] ?? '') === 'in_stock') {
-            $stock = (int) ($raw['stock_quantity'] ?? 999); // 不追踪库存时给个默认值
+        if (in_array($raw['stock_status'] ?? '', ['instock', 'in_stock'], true)) {
+            $stock = isset($raw['stock_quantity']) ? (int) $raw['stock_quantity'] : null;
         }
 
         $images = $this->mapImages($raw['images'] ?? []);

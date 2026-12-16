@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Agent;
 
+use App\Agent\Integrations\CacheStoreProvider;
 use App\Agent\Integrations\WooCommerceProvider;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -9,6 +10,42 @@ use Tests\TestCase;
 
 class WooCommerceProviderTest extends TestCase
 {
+    public function test_transient_errors_do_not_poison_product_or_inventory_cache(): void
+    {
+        $product = ['id' => 18, 'sku' => '018', 'stock_status' => 'instock', 'stock_quantity' => 3];
+        Http::fakeSequence()->push('offline', 503)->push($product)->push('offline', 503)->push($product);
+        $store = new CacheStoreProvider(new WooCommerceProvider('https://shop.example.com', 'ck', 'cs'), 'store:retry');
+        foreach (['getProduct', 'getInventory'] as $method) {
+            $this->assertArrayHasKey('error', $store->$method('18'));
+            $this->assertSame('018', $store->$method('18')['sku'] ?? null);
+            $this->assertSame('018', $store->$method('18')['sku'] ?? null);
+        }
+        Http::assertSentCount(4);
+    }
+
+    public function test_sku_lookup_failure_does_not_silently_cache_a_partial_search(): void
+    {
+        Http::fakeSequence()->push([['id' => 10, 'sku' => 'other']])->push('offline', 503);
+        $result = (new WooCommerceProvider('https://shop.example.com', 'ck', 'cs'))->getProducts(['keyword' => '001']);
+        $this->assertArrayHasKey('error', $result);
+    }
+
+    public function test_search_prioritizes_an_exact_sku_outside_the_page_and_preserves_leading_zeros(): void
+    {
+        Http::fakeSequence()->push([['id' => 9, 'sku' => '001-other']])
+            ->push([['id' => 52, 'sku' => '001', 'stock_status' => 'instock', 'stock_quantity' => 5]])
+            ->push([['id' => 7, 'sku' => 'other'], ['id' => 8, 'sku' => '0', 'stock_status' => 'instock']]);
+        $provider = new WooCommerceProvider('https://shop.example.com', 'ck', 'cs');
+        $result = $provider->getProducts(['keyword' => '001', 'limit' => 1, 'category' => 42]);
+        $this->assertSame(['001'], array_column($result['products'], 'sku'));
+        $this->assertSame(5, $result['products'][0]['stock']);
+        Http::assertSent(fn (Request $r) => str_contains($r->url(), 'sku=001&') && str_contains($r->url(), 'category=42'));
+        $result = $provider->getProducts(['keyword' => '0']);
+        $this->assertSame(['0', 'other'], array_column($result['products'], 'sku'));
+        $this->assertNull($result['products'][0]['stock']);
+        Http::assertSentCount(3);
+    }
+
     public function test_numeric_sku_fallback_uses_http_status_even_for_html_errors(): void
     {
         Http::fakeSequence()->push('missing', 404)->push([['id' => 7, 'sku' => '001', 'name' => 'Watch']])->push('denied', 401)->push('down', 500);

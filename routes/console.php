@@ -3,6 +3,7 @@
 use App\Agent\EnvironmentSetup\EnvironmentCredentialVault;
 use App\Agent\Team\ContentDelivery;
 use App\Agent\Team\ContentTasks;
+use App\Agent\Team\ListingReview;
 use App\Agent\Team\TeamArtifacts;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -15,8 +16,9 @@ Artisan::command('inspire', function () {
 Schedule::call(fn (): int => app(EnvironmentCredentialVault::class)->purgeExpired())->everyMinute();
 Schedule::command('site-clone:prune')->everyFifteenMinutes();
 
-Artisan::command('team:recover', function (ContentDelivery $delivery, ContentTasks $tasks) {
+Artisan::command('team:recover', function (ContentDelivery $delivery, ContentTasks $tasks, ListingReview $reviews) {
     $delivery->recover($tasks);
+    $reviews->recover();
 })->purpose('Recover stalled content tasks and Feishu notifications');
 Schedule::command('team:recover')->everyMinute()->withoutOverlapping(10);
 Artisan::command('team:prune-orphans', function () {

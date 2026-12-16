@@ -73,6 +73,15 @@ class FeishuWebhookController extends Controller
             return response()->json(['code' => 403, 'msg' => 'invalid verification token'], 403);
         }
 
+        // Never apply the development token exemption to store mutations.
+        $action = $payload['event']['action']['value']['action'] ?? null;
+        if (is_string($action) && str_starts_with($action, 'listing_')) {
+            if (trim((string) config('services.feishu.verification_token')) === ''
+                || ($decryptor->hasEncryptKey() && trim((string) $request->header('X-Lark-Signature')) === '')) {
+                return response()->json(['code' => 403, 'msg' => 'listing callback authentication required'], 403);
+            }
+        }
+
         return response()->json($bot->handleCardAction($payload));
     }
 

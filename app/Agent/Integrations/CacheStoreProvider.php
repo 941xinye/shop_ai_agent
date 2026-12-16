@@ -55,7 +55,9 @@ class CacheStoreProvider implements StoreProviderInterface
     {
         $hash = md5(json_encode($args));
 
-        return "{$this->prefix}:{$method}:{$hash}";
+        $version = Cache::get($this->prefix.':version', '0');
+
+        return "{$this->prefix}:{$version}:{$method}:{$hash}";
     }
 
     /**
@@ -66,15 +68,26 @@ class CacheStoreProvider implements StoreProviderInterface
      */
     public function getProducts(array $filters = []): array
     {
+        return $this->readProductData(__METHOD__, $filters, self::TTL_PRODUCTS, fn () => $this->inner->getProducts($filters));
+    }
+
+    private function readProductData(string $method, array $arguments, int $ttl, callable $read): array
+    {
         if (! $this->enabled) {
-            return $this->inner->getProducts($filters);
+            return $read();
         }
 
-        return Cache::remember(
-            $this->key(__METHOD__, $filters),
-            now()->addSeconds(self::TTL_PRODUCTS),
-            fn (): array => $this->inner->getProducts($filters),
-        );
+        $key = $this->key($method, $arguments);
+        $cached = Cache::get($key);
+        if (is_array($cached) && ! isset($cached['error'])) {
+            return $cached;
+        }
+        $result = $read();
+        if (! isset($result['error'])) {
+            Cache::put($key, $result, $ttl);
+        }
+
+        return $result;
     }
 
     /**
@@ -85,15 +98,7 @@ class CacheStoreProvider implements StoreProviderInterface
      */
     public function getProduct(string $productId): array
     {
-        if (! $this->enabled) {
-            return $this->inner->getProduct($productId);
-        }
-
-        return Cache::remember(
-            $this->key(__METHOD__, [$productId]),
-            now()->addSeconds(self::TTL_PRODUCT),
-            fn (): array => $this->inner->getProduct($productId),
-        );
+        return $this->readProductData(__METHOD__, [$productId], self::TTL_PRODUCT, fn () => $this->inner->getProduct($productId));
     }
 
     /**
@@ -142,15 +147,7 @@ class CacheStoreProvider implements StoreProviderInterface
      */
     public function getInventory(string $productId): array
     {
-        if (! $this->enabled) {
-            return $this->inner->getInventory($productId);
-        }
-
-        return Cache::remember(
-            $this->key(__METHOD__, [$productId]),
-            now()->addSeconds(self::TTL_INVENTORY),
-            fn (): array => $this->inner->getInventory($productId),
-        );
+        return $this->readProductData(__METHOD__, [$productId], self::TTL_INVENTORY, fn () => $this->inner->getInventory($productId));
     }
 
     /**

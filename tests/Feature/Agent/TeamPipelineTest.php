@@ -94,6 +94,18 @@ class TeamPipelineTest extends TestCase
         $this->assertStringContainsString('<th>重量</th><td>50g</td>', $content['description_html']);
         $this->assertStringNotContainsString('无命中', $content['description_html']);
         $this->assertSame(['Watch 选购建议'], $content['keywords']['long_tail']);
+        $this->artisan('team:preview', ['task' => $task->task_no])
+            ->expectsOutputToContain('preview_only')
+            ->assertSuccessful();
+        Http::assertSentCount(2);
+        Http::assertNotSent(fn ($request) => $request->method() !== 'GET');
+        $geo = DB::table('team_subtasks')->where('agent', 'geo');
+        $old = json_decode($geo->value('output_json'), true);
+        $old['product']['id'] = '999';
+        $geo->update(['output_json' => json_encode($old)]);
+        $this->artisan('team:preview', ['task' => $task->task_no])
+            ->expectsOutputToContain('已变化')
+            ->assertFailed();
     }
 
     public function test_invalid_plans_fall_back_and_serial_plan_stays_serial(): void
