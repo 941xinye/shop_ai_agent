@@ -1,0 +1,118 @@
+<?php
+
+namespace App\Agent\Team;
+
+use App\Agent\Integrations\FeishuClient;
+use App\Agent\Integrations\StoreRegistry;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+class ContentTasks
+{
+    public function __construct(private StoreRegistry $stores, private FeishuClient $client) {}
+
+    public function handleText(string $text, string $session, string $chat, string $user, string $message): bool
+    {
+        if (! preg_match('/^(内容矩阵|任务状态|取消任务)(?:\s+(.+))?$/us', trim($text), $matches)) {
+            return false;
+        }
+        $args = $matches[2] ?? '';
+        if ($chat === '' || in_array($user, ['', 'unknown'], true)) {
+            $reply = '缺少发起人或会话信息。';
+        } elseif ($matches[1] === '内容矩阵') {
+            $reply = $this->create($args, $session, $chat, $user, $message);
+        } else {
+            $task = DB::table('team_tasks')->where(['task_no' => $args, 'session_id' => $session, 'requester_id' => $user, 'chat_id' => $chat])->first();
+            if (! $task) {
+                $reply = '未找到当前会话中由你发起的任务。';
+            } else {
+                if ($matches[1] === '取消任务') {
+                    $this->stop($task->id);
+                }
+                $reply = $this->summary($task->id);
+            }
+        }
+        $this->client->replyText($message, $reply);
+
+        return true;
+    }
+
+    private function create(string $args, string $session, string $chat, string $user, string $message): string
+    {
+        [$store,$sku,$reviews] = array_pad(preg_split('/\s+/u', $args, 3), 3, '');
+        $site = $this->stores->find($store);
+        if (($site['driver'] ?? null) !== 'woocommerce' || $sku === '' || mb_strlen($sku) > 128 || trim($reviews) === '' || mb_strlen($reviews) > 8000 || preg_match('~^https?://\S+$~i', $reviews)) {
+            return '用法：内容矩阵 <WooCommerce 站点标识> <SKU> <粘贴评论，每行一条，至少三条，最多 8000 字>。暂不抓取链接。';
+        }
+        $number = 'T'.Str::ulid();
+        try {
+            DB::transaction(function () use ($number, $message, $session, $chat, $user, $store, $sku, $reviews, $site) {
+                $id = DB::table('team_tasks')->insertGetId([
+                    'task_no' => $number, 'message_id' => $message, 'session_id' => $session, 'chat_id' => $chat,
+                    'requester_id' => $user, 'store_name' => $store, 'locale' => $site['locale'] ?? 'en', 'sku' => $sku,
+                    'reviews' => $reviews, 'created_at' => now(), 'updated_at' => now(),
+                ]);
+                foreach (['voc', 'geo'] as $agent) {
+                    DB::table('team_subtasks')->insert(['task_id' => $id, 'agent' => $agent, 'created_at' => now(), 'updated_at' => now()]);
+                }
+                ContentDelivery::queueStep($id, 'voc');
+            });
+        } catch (UniqueConstraintViolationException $e) {
+            $existing = DB::table('team_tasks')->where(['message_id' => $message, 'session_id' => $session, 'requester_id' => $user, 'chat_id' => $chat])->first();
+            if (! $existing) {
+                throw $e;
+            }
+
+            return $this->summary($existing->id);
+        }
+
+        return "任务 {$number} 已创建。VOC 评论分析 → GEO 商品草稿。输入「任务状态 {$number}」查看结果。";
+    }
+
+    public function summary(int $id): string
+    {
+        $task = DB::table('team_tasks')->find($id);
+        $steps = DB::table('team_subtasks')->where('task_id', $id)->orderBy('id')->get();
+        $lines = ["任务 {$task->task_no} · {$task->status}"];
+        foreach ($steps as $step) {
+            $lines[] = strtoupper($step->agent).' · '.$step->status;
+            $output = json_decode($step->output_json ?? '{}', true);
+            foreach ($output['issues'] ?? [] as $issue) {
+                $lines[] = $issue['pain'].' — 「'.$issue['quote'].'」';
+            }
+            if (isset($output['draft'])) {
+                $lines[] = "待人工核对，未发布\n".$output['draft'];
+            }
+        }
+
+        return implode("\n", $lines).($task->error ? "\n".$task->error : '');
+    }
+
+    public function stop(int $id, ?string $error = null, ?string $agent = null, ?string $token = null): bool
+    {
+        return DB::transaction(function () use ($id, $error, $agent, $token) {
+            $task = DB::table('team_tasks')->lockForUpdate()->find($id);
+            if (! $task || ! in_array($task->status, ['pending', 'running'], true)) {
+                return false;
+            }
+            $steps = DB::table('team_subtasks')->where('task_id', $id);
+            $running = (clone $steps)->where('status', 'running');
+            if ($error && (! $token || ! (clone $running)->where('agent', $agent)->where('run_token', $token)->exists())) {
+                return false;
+            }
+            $end = ['finished_at' => now(), 'updated_at' => now()];
+            $changed = DB::table('team_tasks')->where('id', $id)->whereIn('status', ['pending', 'running'])->update($end + ['status' => $error ? 'failed' : 'cancelled', 'error' => $error]);
+            if (! $changed) {
+                return false;
+            }
+            $running->update($end + ['status' => $error ? 'failed' : 'cancelled']);
+            $steps->where('status', 'pending')->update($end + ['status' => 'cancelled']);
+            if ($error) {
+                ContentDelivery::queueNotification($id, $agent);
+            }
+
+            return true;
+        });
+    }
+}

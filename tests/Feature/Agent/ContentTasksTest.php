@@ -1,0 +1,237 @@
+<?php
+
+namespace Tests\Feature\Agent;
+
+use App\Agent\Integrations\FeishuBot;
+use App\Agent\Integrations\FeishuClient;
+use App\Agent\LLMClient;
+use App\Jobs\NotifyContentStep;
+use App\Jobs\RunContentStep;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use Tests\TestCase;
+
+class ContentTasksTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const COMMAND = "内容矩阵 demo 001\n太贵\n太重\n太慢";
+
+    private const VOC = ['issues' => [['pain' => '价格', 'quote' => '太贵'], ['pain' => '重量', 'quote' => '太重'], ['pain' => '速度', 'quote' => '太慢']]];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['services.store.sites' => [['name' => 'demo', 'driver' => 'woocommerce', 'url' => 'https://shop.test']]]);
+        Queue::fake();
+        Http::preventStrayRequests();
+        $this->mock(FeishuClient::class)->shouldReceive('replyText', 'sendText')->andReturn([]);
+    }
+
+    private function message(string $text, string $user = 'owner', string $id = 'm'): void
+    {
+        app(FeishuBot::class)->handleIncomingOrFail(['header' => ['event_type' => 'im.message.receive_v1'], 'event' => [
+            'sender' => ['sender_id' => ['open_id' => $user]],
+            'message' => ['message_id' => $id, 'chat_id' => 'chat', 'message_type' => 'text', 'content' => json_encode(['text' => $text])],
+        ]]);
+    }
+
+    private function runStep(string $agent): void
+    {
+        app()->call([new RunContentStep(DB::table('team_tasks')->value('id'), $agent), 'handle']);
+    }
+
+    public function test_queue_delivers_draft_and_only_owner_can_retrieve_it(): void
+    {
+        Queue::fake()->except([RunContentStep::class, NotifyContentStep::class]);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->twice()->andReturn(self::VOC, ['title' => '选购', 'body' => '实测草稿']);
+        Http::fake(['shop.test/*' => Http::response([['id' => 22, 'name' => 'Watch', 'sku' => '001', 'attributes' => [['name' => '重量', 'options' => ['50g']]]]])]);
+        $feishu = $this->mock(FeishuClient::class);
+        // 同步执行时 GEO 已在 VOC 返回前完成，仅推送最终结果。
+        $feishu->shouldReceive('sendText')->once()->with('chat', \Mockery::pattern('/实测草稿.*50g/s'))->andReturn([]);
+        $feishu->shouldReceive('replyText')->once()->with('m', \Mockery::pattern('/已创建/'))->andReturn([]);
+        $feishu->shouldReceive('replyText')->once()->with('q', \Mockery::pattern('/实测草稿/'))->andReturn([]);
+        $feishu->shouldReceive('replyText')->once()->with('x', \Mockery::pattern('/未找到/'))->andReturn([]);
+        $this->message(self::COMMAND);
+        $query = '任务状态 '.DB::table('team_tasks')->value('task_no');
+        $this->message($query, 'owner', 'q');
+        $this->message($query, 'other', 'x');
+    }
+
+    public function test_only_verified_reviews_unlock_a_draft_for_the_exact_numeric_sku(): void
+    {
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->twice()->andReturn(self::VOC, ['title' => '选购', 'body' => '正文']);
+        Http::fake(['shop.test/*' => Http::response([['id' => 22, 'name' => 'Watch', 'sku' => '001', 'attributes' => [['name' => '重量', 'options' => ['50g']]]]])]);
+        $this->message(self::COMMAND);
+        $this->runStep('geo');
+        Http::assertNothingSent();
+        $this->runStep('voc');
+        $this->runStep('voc');
+        Queue::assertPushed(RunContentStep::class, 2);
+        $this->runStep('geo');
+        $this->runStep('geo');
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request->method() === 'GET' && $request['sku'] === '001');
+        $this->assertDatabaseHas('team_tasks', ['status' => 'succeeded']);
+        $this->assertStringContainsString('50g', DB::table('team_subtasks')->where('agent', 'geo')->value('output_json'));
+    }
+
+    public function test_owner_can_cancel_and_late_jobs_cannot_restart(): void
+    {
+        $this->message(self::COMMAND);
+        $this->message(self::COMMAND);
+        $this->assertDatabaseCount('team_tasks', 1);
+        $command = '取消任务 '.DB::table('team_tasks')->value('task_no');
+        $this->message($command, 'other');
+        $this->assertDatabaseHas('team_tasks', ['status' => 'pending']);
+        $this->message($command);
+        $this->runStep('voc');
+        $this->assertSame(2, DB::table('team_subtasks')->where('status', 'cancelled')->count());
+        Queue::assertPushed(RunContentStep::class, 1);
+    }
+
+    public function test_cancellation_during_analysis_discards_the_result(): void
+    {
+        $this->message(self::COMMAND);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->once()->andReturnUsing(function () {
+            $this->message('取消任务 '.DB::table('team_tasks')->value('task_no'));
+
+            return self::VOC;
+        });
+        $this->runStep('voc');
+        $this->assertDatabaseHas('team_tasks', ['status' => 'cancelled']);
+        $this->assertDatabaseMissing('team_subtasks', ['status' => 'succeeded']);
+        Queue::assertPushed(RunContentStep::class, 1);
+    }
+
+    public function test_rejects_invalid_site_or_link_only_and_invented_quotes(): void
+    {
+        $this->message('内容矩阵 unknown sku 评论');
+        $this->message('内容矩阵 demo sku https://example.com');
+        Queue::assertNothingPushed();
+        $this->message(self::COMMAND);
+        $voc = self::VOC;
+        $voc['issues'][2]['quote'] = '虚构';
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->once()->andReturn($voc);
+        $this->runStep('voc');
+        $this->assertDatabaseHas('team_tasks', ['status' => 'failed']);
+        $this->assertDatabaseHas('team_subtasks', ['agent' => 'geo', 'status' => 'cancelled']);
+    }
+
+    public function test_missing_specs_stop_before_second_llm_call(): void
+    {
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->once()->andReturn(self::VOC);
+        Http::fake(['shop.test/*' => Http::response([['id' => 22, 'name' => 'Watch', 'sku' => '001']])]);
+        $this->message(self::COMMAND);
+        $this->runStep('voc');
+        $this->runStep('geo');
+        $this->assertStringContainsString('[INPUT_MISSING]', DB::table('team_tasks')->value('error'));
+    }
+
+    public function test_late_failure_cannot_cancel_geo_and_recovery_only_requeues_ready_steps(): void
+    {
+        $this->message(self::COMMAND);
+        $this->travel(6)->minutes();
+        $this->artisan('team:recover')->assertSuccessful();
+        $this->artisan('team:recover')->assertSuccessful();
+        Queue::assertPushed(RunContentStep::class, 2);
+        Queue::assertNotPushed(RunContentStep::class, fn ($job) => $job->agent === 'geo');
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->once()->andReturn(self::VOC);
+        $job = Queue::pushed(RunContentStep::class)->first();
+        app()->call([$job, 'handle']);
+        $job->failed(new \RuntimeException('late'));
+        $this->assertDatabaseHas('team_tasks', ['status' => 'running']);
+        $this->assertDatabaseHas('team_subtasks', ['agent' => 'geo', 'status' => 'pending']);
+        $this->travel(6)->minutes();
+        $this->artisan('team:recover')->assertSuccessful();
+        Queue::assertPushed(RunContentStep::class, 4);
+    }
+
+    public function test_nested_quotes_and_repeated_pain_are_rejected(): void
+    {
+        $this->message('内容矩阵 demo 001 abc');
+        $issues = array_map(fn ($quote) => ['pain' => 'heavy', 'quote' => $quote], ['a', 'ab', 'abc']);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->once()->andReturn(compact('issues'));
+        $this->runStep('voc');
+        $this->assertDatabaseHas('team_tasks', ['status' => 'failed']);
+    }
+
+    public function test_only_the_owner_of_a_running_step_can_fail_it_and_timeout_never_replays_it(): void
+    {
+        $this->message(self::COMMAND);
+        $taskId = DB::table('team_tasks')->value('id');
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->once()->andReturnUsing(function () use ($taskId) {
+            (new RunContentStep($taskId, 'voc'))->failed(new \RuntimeException('not the owner'));
+            $this->assertDatabaseHas('team_tasks', ['status' => 'running']);
+            $this->travel(11)->minutes();
+            $this->artisan('team:recover')->assertSuccessful();
+
+            return self::VOC;
+        });
+        $this->runStep('voc');
+        $this->assertDatabaseHas('team_tasks', ['status' => 'failed']);
+        $this->assertDatabaseHas('team_subtasks', ['agent' => 'voc', 'status' => 'failed', 'attempts' => 1]);
+        Queue::assertPushed(RunContentStep::class, 1);
+        Queue::assertPushed(NotifyContentStep::class, 1);
+    }
+
+    public function test_failed_queue_push_does_not_lose_the_committed_task(): void
+    {
+        $bus = Bus::getFacadeRoot();
+        Bus::shouldReceive('dispatch')->once()->andThrow(new \RuntimeException('queue down'));
+        try {
+            $this->message(self::COMMAND);
+        } finally {
+            Bus::swap($bus);
+        }
+        $this->assertDatabaseHas('team_tasks', ['status' => 'pending']);
+        Queue::assertNothingPushed();
+        $this->travel(6)->minutes();
+        $this->artisan('team:recover')->assertSuccessful();
+        Queue::assertPushed(RunContentStep::class, 1);
+    }
+
+    public function test_fabricated_weight_blocks_delivery_and_notification_retry_does_not_repeat_generation(): void
+    {
+        $this->message(self::COMMAND);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->twice()->andReturn(self::VOC, ['title' => 'Watch', 'body' => 'Weight: 900g']);
+        Http::fake(['shop.test/*' => Http::response([['id' => 22, 'name' => 'Watch', 'sku' => '001', 'attributes' => [['name' => 'Weight', 'options' => ['50g']]]]])]);
+        $this->runStep('voc');
+        $this->runStep('geo');
+        $this->assertStringContainsString('900g', DB::table('team_tasks')->value('error'));
+        $this->assertDatabaseHas('team_subtasks', ['agent' => 'geo', 'status' => 'failed', 'output_json' => null]);
+        $job = Queue::pushed(NotifyContentStep::class)->last();
+        $client = $this->mock(FeishuClient::class);
+        $client->shouldReceive('sendText')->once()->andThrow(new \RuntimeException('offline'));
+        $client->shouldReceive('sendText')->once()->andReturn([]);
+        try {
+            app()->call([$job, 'handle']);
+            $this->fail('Expected delivery failure');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('offline', $e->getMessage());
+        }
+        app()->call([$job, 'handle']);
+        app()->call([$job, 'handle']);
+        $this->assertDatabaseHas('team_subtasks', ['agent' => 'geo', 'notification_status' => 'sent', 'notification_attempts' => 2]);
+        Http::assertSentCount(1);
+    }
+
+    public function test_notification_recovery_skips_cancelled_work_and_caps_attempts(): void
+    {
+        $this->message(self::COMMAND);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->once()->andReturn(self::VOC);
+        $this->runStep('voc');
+        $this->message('取消任务 '.DB::table('team_tasks')->value('task_no'));
+        $this->mock(FeishuClient::class)->shouldNotReceive('sendText');
+        app()->call([Queue::pushed(NotifyContentStep::class)->first(), 'handle']);
+        $this->assertDatabaseHas('team_subtasks', ['agent' => 'voc', 'notification_status' => 'skipped']);
+        DB::table('team_subtasks')->where('agent', 'voc')->update(['notification_status' => 'sending', 'notification_attempts' => 3]);
+        $this->travel(6)->minutes();
+        $this->artisan('team:recover')->assertSuccessful();
+        $this->assertDatabaseHas('team_subtasks', ['agent' => 'voc', 'notification_status' => 'failed']);
+        Queue::assertPushed(NotifyContentStep::class, 1);
+    }
+}

@@ -149,6 +149,13 @@ class StoreRegistry
         );
     }
 
+    public function wooCommerceFor(string $name): ?WooCommerceProvider
+    {
+        $site = $this->find($name);
+
+        return ($site['driver'] ?? null) === 'woocommerce' ? $this->buildWooCommerce($site) : null;
+    }
+
     private function buildWooCommerce(array $site): WooCommerceProvider
     {
         return new WooCommerceProvider(

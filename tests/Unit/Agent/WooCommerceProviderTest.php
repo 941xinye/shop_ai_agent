@@ -9,6 +9,16 @@ use Tests\TestCase;
 
 class WooCommerceProviderTest extends TestCase
 {
+    public function test_numeric_sku_fallback_uses_http_status_even_for_html_errors(): void
+    {
+        Http::fakeSequence()->push('missing', 404)->push([['id' => 7, 'sku' => '001', 'name' => 'Watch']])->push('denied', 401)->push('down', 500);
+        $provider = new WooCommerceProvider('https://shop.example.com', 'ck', 'cs');
+        $this->assertSame('7', $provider->getProduct('001')['id']);
+        $this->assertSame(401, $provider->getProduct('002')['http_status']);
+        $this->assertSame(500, $provider->getProduct('003')['http_status']);
+        Http::assertSentCount(4);
+    }
+
     public function test_it_maps_structured_product_fields_for_content_agents(): void
     {
         Http::fake([

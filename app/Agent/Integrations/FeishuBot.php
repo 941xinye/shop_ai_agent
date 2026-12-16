@@ -8,6 +8,7 @@ use App\Agent\EnvironmentSetup\EnvironmentSetupAgent;
 use App\Agent\EnvironmentSetup\EnvironmentSitesAgent;
 use App\Agent\EnvironmentSetup\SiteBuildAgent;
 use App\Agent\SiteClone\SiteCloneAgent;
+use App\Agent\Team\ContentTasks;
 use App\Jobs\FeishuMessageJob;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -41,6 +42,8 @@ class FeishuBot
 
 快捷指令：
 /help — 查看帮助
+内容矩阵 <站点标识> <SKU> <粘贴评论> — 每行一条，至少三条，分析评论并生成草稿
+任务状态 <任务号> / 取消任务 <任务号>
 /menu — 打开建站助手菜单
 /order <订单号> — 直接查订单
 /product <关键词> — 直接搜商品
@@ -56,6 +59,7 @@ TEXT;
         private readonly EnvironmentSitesAgent $environmentSites,
         private readonly SiteCloneAgent $siteClone,
         private readonly AssistantMenu $menu,
+        private readonly ContentTasks $tasks,
     ) {}
 
     /**
@@ -141,6 +145,10 @@ TEXT;
         $userId = (string) ($event['sender']['sender_id']['open_id'] ?? 'unknown');
 
         $sessionId = self::sessionId($chatId, $userId);
+
+        if ($this->tasks->handleText($text, $sessionId, $chatId, $userId, $messageId)) {
+            return;
+        }
 
         // 菜单优先于各向导，避免处于收集状态的向导把「菜单」当成无效输入。
         if ($text === '菜单') {

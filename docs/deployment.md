@@ -163,6 +163,7 @@ Windows 下飞书服务可一键启停：`scripts/start-feishu.bat`（`start` / 
 | 进程 | 启动命令 | 何时需要 |
 |------|----------|----------|
 | 队列 worker | `php artisan queue:work` | **始终需要**（Agent 对话、飞书消息均在队列执行） |
+| Laravel 调度器 | 每分钟调用 `php artisan schedule:run`，或保活单个 `php artisan schedule:work` | 内容任务和飞书通知补派依赖调度器。用 `php artisan schedule:list` 确认已登记 `team:recover`，并检查系统调度日志确认实际执行 |
 | 飞书长连接监听 | `php artisan feishu:listen` | 仅当 `FEISHU_EVENT_MODE=websocket` |
 
 > 队列 worker 代码变更后需重启（`php artisan queue:restart` 会通知 worker 在完成当前任务后退出，由 supervisor 拉起新版）。

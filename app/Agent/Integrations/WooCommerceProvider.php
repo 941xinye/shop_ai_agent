@@ -42,10 +42,12 @@ class WooCommerceProvider implements StoreProviderInterface
         $response = $request->get($this->baseUrl().$endpoint, $params);
 
         if (! $response->successful()) {
-            return ['error' => "WooCommerce API 调用失败：HTTP {$response->status()}", 'body' => $response->json()];
+            return ['error' => "WooCommerce API 调用失败：HTTP {$response->status()}", 'http_status' => $response->status(), 'body' => $response->json()];
         }
 
-        return $response->json() ?? [];
+        $data = $response->json();
+
+        return is_array($data) ? $data : ['error' => 'WooCommerce 返回了无效数据', 'http_status' => $response->status()];
     }
 
     public function getProducts(array $filters = []): array
@@ -72,24 +74,35 @@ class WooCommerceProvider implements StoreProviderInterface
 
     public function getProduct(string $productId): array
     {
-        // 先按 ID 查，再 fallback 到 SKU 搜索
-        $data = $this->get("/products/{$productId}");
-
-        if (! empty($data['id'])) {
-            return $this->mapProduct($data);
-        }
-
-        // Fallback: 搜索 SKU
-        if (ctype_alnum(str_replace(['-', '_'], '', $productId))) {
-            $list = $this->getProducts(['keyword' => $productId, 'limit' => 50]);
-            foreach ($list['products'] as $p) {
-                if (($p['sku'] ?? '') === $productId) {
-                    return $p;
-                }
+        if (ctype_digit($productId)) {
+            $data = $this->get("/products/{$productId}");
+            if (! empty($data['id'])) {
+                return $this->mapProduct($data);
+            }
+            if (isset($data['error']) && ($data['http_status'] ?? null) !== 404) {
+                return $data;
             }
         }
 
-        return ['error' => "商品 {$productId} 不存在"];
+        return $this->getProductBySku($productId);
+    }
+
+    public function getProductBySku(string $productId): array
+    {
+        $list = $this->get('/products', ['sku' => $productId, 'status' => 'publish']);
+        if (isset($list['error'])) {
+            return $list;
+        }
+        if (! array_is_list($list)) {
+            return ['error' => 'WooCommerce 商品列表格式异常'];
+        }
+        foreach ($list as $p) {
+            if ($productId !== '' && ($p['sku'] ?? '') === $productId && ! empty($p['id'])) {
+                return $this->mapProduct($p);
+            }
+        }
+
+        return ['error' => "商品 {$productId} 不存在", 'code' => 'sku_not_found'];
     }
 
     public function getOrders(array $filters = []): array
