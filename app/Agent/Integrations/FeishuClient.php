@@ -29,6 +29,16 @@ class FeishuClient
 
     private readonly int $timeout;
 
+    private ?string $tokenStore = null;
+
+    public function withTokenStore(string $store): static
+    {
+        $client = clone $this;
+        $client->tokenStore = $store;
+
+        return $client;
+    }
+
     public function __construct(
         ?string $appId = null,
         ?string $appSecret = null,
@@ -48,7 +58,9 @@ class FeishuClient
      */
     public function getTenantAccessToken(): string
     {
-        return (string) Cache::remember(self::TOKEN_CACHE_KEY, now()->addMinutes(115), function (): string {
+        $key = $this->tokenStore === null ? self::TOKEN_CACHE_KEY : self::TOKEN_CACHE_KEY.':'.hash('sha256', $this->appId.'|'.$this->baseUrl);
+
+        return (string) Cache::store($this->tokenStore)->remember($key, now()->addMinutes(115), function (): string {
             $response = Http::timeout($this->timeout)
                 ->acceptJson()
                 ->post($this->baseUrl.'/open-apis/auth/v3/tenant_access_token/internal', [

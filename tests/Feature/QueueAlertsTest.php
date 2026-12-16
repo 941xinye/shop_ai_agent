@@ -165,6 +165,53 @@ class QueueAlertsTest extends TestCase
         $this->assertCount(1, $this->sent);
     }
 
+    public function test_database_outage_does_not_block_alert_lock_token_or_receipt(): void
+    {
+        $this->fake();
+        $original = config('database.default');
+        config(['cache.default' => 'database', 'database.default' => 'offline']);
+        try {
+            $this->artisan('ops:queue-health --notify')->assertFailed();
+            $this->artisan('ops:queue-health --notify')->assertFailed();
+            $this->assertCount(1, $this->sent);
+            $this->assertStringContainsString('probe_failed', $this->sent[0]['content']);
+            $this->artisan('ops:queue-health --delivery')->assertSuccessful();
+        } finally {
+            config(['database.default' => $original, 'cache.default' => 'array']);
+        }
+        $this->heartbeat();
+        $this->artisan('ops:queue-health --monitor')->assertSuccessful();
+        $this->assertCount(2, $this->sent);
+        $this->assertStringContainsString('队列已恢复', $this->sent[1]['content']);
+    }
+
+    public function test_failed_recovery_is_visible_without_recursive_alerts_or_business_database(): void
+    {
+        $this->fake([2 => [], 3 => [], 4 => []]);
+        $this->heartbeat();
+        $this->artisan('ops:queue-health --notify')->assertFailed();
+        $this->artisan('ops:queue-health --monitor')->assertSuccessful();
+        $this->artisan('ops:queue-health --delivery')->assertFailed();
+        $this->artisan('ops:queue-health')->assertFailed();
+        $this->travel(60)->seconds();
+        $this->heartbeat();
+        $this->artisan('ops:queue-health --notify')->assertFailed();
+        $this->travel(120)->seconds();
+        $this->heartbeat();
+        $this->artisan('ops:queue-health --monitor')->assertFailed();
+        $status = app(QueueAlerts::class)->deliveryStatus();
+        $this->assertSame('failing', $status['status']);
+        $this->assertSame('recovery', $status['kind']);
+        $this->assertSame(3, $status['attempts']);
+        $this->assertCount(4, $this->sent);
+        $this->travel(240)->seconds();
+        $this->heartbeat();
+        $this->artisan('ops:queue-health --monitor')->assertSuccessful();
+        $this->artisan('ops:queue-health --delivery')->assertSuccessful();
+        $this->assertCount(5, $this->sent);
+        $this->assertSame($this->sent[1]['uuid'], $this->sent[4]['uuid']);
+    }
+
     public function test_live_drill_marks_both_cards_and_preserves_observed_fault(): void
     {
         $this->fake();

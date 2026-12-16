@@ -2,6 +2,7 @@
 
 namespace App\Listeners;
 
+use App\Services\QueueProcessIdentity;
 use Illuminate\Container\Attributes\Singleton;
 use Illuminate\Queue\Events\JobAttempted;
 use Illuminate\Queue\Events\JobProcessing;
@@ -16,6 +17,8 @@ use Throwable;
 class QueueHeartbeat
 {
     private int $workerTimeout = 60;
+
+    public function __construct(private QueueProcessIdentity $identity) {}
 
     public function handle(Looping|JobProcessing|JobAttempted|JobTimedOut $event): void
     {
@@ -32,6 +35,7 @@ class QueueHeartbeat
                     DB::table('queue_worker_leases')->insert($key + [
                         'host' => gethostname(),
                         'pid' => getmypid(),
+                        'process_identity' => $this->identity->current(),
                         'seen_at' => now()->timestamp,
                         'deadline' => $job->getJobRecord()->reserved_at + min($retry, $timeout > 0 ? $timeout + 30 : $retry),
                     ]);

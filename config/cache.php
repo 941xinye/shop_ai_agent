@@ -34,6 +34,12 @@ return [
 
     'stores' => [
 
+        'queue_alerts' => [
+            'driver' => 'file',
+            'path' => storage_path('framework/queue-alerts/data'),
+            'lock_path' => storage_path('framework/queue-alerts/locks'),
+        ],
+
         'array' => [
             'driver' => 'array',
             'serialize' => false,

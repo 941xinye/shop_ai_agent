@@ -13,12 +13,46 @@ class QueueAlerts
 {
     private const REMINDER_SECONDS = 900;
 
-    public function __construct(private FeishuClient $client) {}
+    private string $store;
+
+    public function __construct(private FeishuClient $client)
+    {
+        $this->store = config('queue.health.alert_store');
+        $this->client = $client->withTokenStore($this->store);
+    }
+
+    private function key(string $chat): string
+    {
+        return 'queues:feishu:'.hash('sha256', config('services.feishu.app_id').'|'.$chat);
+    }
+
+    public function deliveryStatus(): array
+    {
+        $chat = trim((string) config('services.feishu.ops_chat_id'));
+        if ($chat === '') {
+            return ['status' => 'disabled'];
+        }
+        if (! preg_match('/^oc_[a-zA-Z0-9_-]+$/D', $chat) || ! config('services.feishu.app_id') || ! config('services.feishu.app_secret')) {
+            return ['status' => 'misconfigured'];
+        }
+
+        $state = Cache::store($this->store)->get($this->key($chat));
+        if (empty($state['attempts'])) {
+            return ['status' => $state ? 'confirmed' : 'idle'];
+        }
+
+        return [
+            'status' => $state['attempts'] >= 3 ? 'failing' : 'pending',
+            'attempts' => $state['attempts'],
+            'retry_at' => $state['next'],
+            'kind' => $state['issues'] ? 'alert' : 'recovery',
+        ];
+    }
 
     public function report(array $issues, array $metrics): bool
     {
         try {
-            $lock = Cache::lock('queues:alerts:lock', 2 * (int) config('services.feishu.timeout') + 30);
+            $lock = Cache::store($this->store)->lock('queues:alerts:lock', 2 * (int) config('services.feishu.timeout') + 30);
             if (! $lock->get()) {
                 // 调度器与独立巡检可能同时到达，由持锁者投递。
                 return true;
@@ -43,23 +77,24 @@ class QueueAlerts
 
     private function logChanges(array $issues, array $metrics): void
     {
-        $previous = Cache::get('queues:alert');
-        if ($issues && ($previous !== $issues || ! Cache::has('queues:alert:cooldown'))) {
+        $cache = Cache::store($this->store);
+        $previous = $cache->get('queues:alert');
+        if ($issues && ($previous !== $issues || ! $cache->has('queues:alert:cooldown'))) {
             Log::warning('Queue health degraded', ['issues' => $issues, 'metrics' => $metrics]);
             $this->persist('queues:alert', $issues);
-            if (! Cache::put('queues:alert:cooldown', true, self::REMINDER_SECONDS)) {
+            if (! $cache->put('queues:alert:cooldown', true, self::REMINDER_SECONDS)) {
                 throw new RuntimeException('Cannot store alert cooldown.');
             }
         } elseif (! $issues && $previous) {
             Log::info('Queue health recovered');
-            Cache::forget('queues:alert');
+            $cache->forget('queues:alert');
         }
     }
 
     private function deliver(string $chat, array $issues, array $metrics): void
     {
-        $key = 'queues:feishu:'.hash('sha256', config('services.feishu.app_id').'|'.$chat);
-        $state = Cache::get($key);
+        $key = $this->key($chat);
+        $state = Cache::store($this->store)->get($key);
         $now = now()->timestamp;
         if (! $issues && ! $state) {
             return;
@@ -88,7 +123,7 @@ class QueueAlerts
         try {
             $this->send($chat, $state['last'], $metrics, ! $issues, $state['since'], $state['uuid'], (bool) config('services.feishu.ops_drill'));
         } catch (Throwable $e) {
-            Log::error('Queue Feishu delivery deferred', [
+            Log::log($state['attempts'] >= 3 ? 'critical' : 'error', 'Queue Feishu delivery deferred', [
                 'error' => $e::class, 'attempt' => $state['attempts'], 'retry_at' => $state['next'],
                 'recovery' => ! $issues, 'uuid' => $state['uuid'],
             ]);
@@ -97,7 +132,9 @@ class QueueAlerts
         }
 
         if (! $issues) {
-            Cache::forget($key);
+            if (! Cache::store($this->store)->forget($key)) {
+                throw new RuntimeException('Cannot clear recovered alert.');
+            }
 
             return;
         }
@@ -108,7 +145,7 @@ class QueueAlerts
 
     private function persist(string $key, array $value): void
     {
-        if (! Cache::forever($key, $value)) {
+        if (! Cache::store($this->store)->forever($key, $value)) {
             throw new RuntimeException('Cannot persist alert state.');
         }
     }

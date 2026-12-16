@@ -176,7 +176,7 @@ Windows 下飞书服务可一键启停：`scripts/start-feishu.bat`（`start` / 
 
 本方案按四条数据库队列部署。发布前执行迁移创建 `queue_worker_leases` 表，各进程必须共享应用数据库、缓存和缓存前缀，推荐 `CACHE_STORE=database`。若修改 `DB_QUEUE` 或 `TEAM_QUEUE`，同步修改启动参数。避免混用连接消费同一队列。Redis 等驱动需要另配监控，本检查会报告配置不支持。
 
-运行检查的账号需要能够通过 Linux `ps`（procps）或 Windows `tasklist.exe` 查看本机 PHP 进程。单机部署由调度器每分钟检查一次。多机或容器部署时，每个 PID 命名空间应有唯一的主机名。在调度器看不到进程的每台 worker 主机或容器内，每分钟执行一次 `php artisan ops:queue-health --pulse`，只刷新本机存活记录。远端记录 120 秒未刷新即视为失联。
+先执行迁移增加 `process_identity` 字段，再更新并重启 worker。升级前先让旧任务执行完毕，旧记录缺少身份信息会报告失联。Linux 通过 `/proc` 读取系统启动 ID 和进程启动时钟，Windows 通过 PowerShell 读取进程启动时间，防止 PID 重用误判。巡检账号需能读取 worker 的进程信息。多机或容器部署时，每个 PID 命名空间应有唯一的主机名。在调度器看不到进程的每台 worker 主机或容器内，每分钟执行一次 `php artisan ops:queue-health --pulse`，只刷新本机存活记录。远端记录 120 秒未刷新即视为失联。
 
 - Linux 生产环境确认 CLI PHP 启用 PCNTL。按实际路径和用户调整 [Supervisor 模板](../deploy/supervisor/shop.conf)，安装到 Supervisor 的配置目录，执行 `supervisorctl reread`、`supervisorctl update`、`supervisorctl status`。已有 cron 或多机部署时只保留一个调度器。飞书长连接按需另行启动。
 - Windows 开发机运行 `scripts\start-feishu.bat watch`，保持窗口打开，每 30 秒检查四条队列与调度器并补拉退出进程，不启动飞书监听。脚本按项目 artisan 绝对路径识别进程，升级前先停用旧版脚本和手工启动的相对路径 worker。不要同时运行多个 watch 或外部调度器。停止时先用 Ctrl+C 退出巡检，确认任务结束后再执行 `scripts\start-feishu.bat stop`，该命令也会停止飞书。Windows 无 PCNTL 时无法强制中断挂起的 PHP 任务。
@@ -184,7 +184,7 @@ Windows 下飞书服务可一键启停：`scripts/start-feishu.bat`（`start` / 
 
 ### 6.2 告警与超时处置
 
-调度器每分钟运行 `ops:queue-health --monitor`。首次发现异常时记录 `Queue health degraded`，故障集合变化时立即更新，同一组持续故障每 15 分钟提醒一次。全部恢复后记录 `Queue health recovered`。监控模式成功处理告警或登记重试后退出码为 0，探测或存储失败时返回 1。无参数检查只输出指标和健康状态。
+调度器每分钟运行 `ops:queue-health --monitor`。首次发现异常时记录 `Queue health degraded`，故障集合变化时立即更新，同一组持续故障每 15 分钟提醒一次。全部恢复后记录 `Queue health recovered`。监控模式在投递前两次失败登记重试后仍返回 0，同一消息连续失败 3 次、探测或存储失败时返回 1。无参数检查只读取指标和健康状态。
 
 | 故障码 | 排查与处置 |
 | --- | --- |
@@ -214,7 +214,11 @@ Windows 下飞书服务可一键启停：`scripts/start-feishu.bat`（`start` / 
 | --- | --- |
 | `Queue Feishu delivery confirmed` | 已收到接口回执。可用 `uuid`、`message_id`、`recovery` 和 `drill` 区分告警、恢复与演练。回执不表示群成员已读。 |
 | `Queue Feishu delivery deferred` | 检查机器人群成员资格、发送权限及网络。后续巡检按 1、2、4、8、15 分钟间隔重试，之后每 15 分钟重试，复用同一 UUID。恢复消息也可重试。故障已消失时改发恢复摘要，停止补发旧告警。 |
-| `Queue health alert processing failed` | 检查缓存、锁及数据库。告警状态和访问令牌依赖共享缓存，清空缓存会丢失待重试记录。主机、缓存或数据库整体失效时，需由外部系统监控命令退出码和巡检日志。 |
+| `Queue health alert processing failed` | 检查专用缓存的权限、容量及锁。主机或磁盘整体失效时需由外部系统监控命令退出码和巡检日志。 |
+
+告警锁、重试状态与运维飞书令牌使用 `QUEUE_ALERT_STORE=queue_alerts`，默认保存在 `storage/framework/queue-alerts`。该目录包含敏感信息，限制为服务用户访问，发布时保留。调度器和独立探针应使用同一存储。跨主机运行两种探针时，应将此配置切换为独立于业务数据库、支持原子锁的共享缓存。业务数据库不可用时，独立探针仍可发送 `probe_failed`。不要依赖 Laravel 内部调度器单独覆盖数据库故障。
+
+`php artisan ops:queue-health --delivery` 只读投递状态，不访问业务队列或发消息。`idle` 表示没有待发消息，不能证明飞书可达。`confirmed` 表示当前告警已收到回执。其余状态退出码为 1，包括未配置、配置异常、存储故障、待重试（`pending`）和连续失败（`failing`）。重试信息包含消息类型、尝试次数和下次重试的 Unix 时间戳。连续失败 3 次起写入 critical 日志。投递状态不加入待发告警集合，避免递归触发。
 
 ### 6.4 ShopAgent-BtTest 常驻实例
 
@@ -231,7 +235,9 @@ sudo journalctl -u shop-p2-watchdog.service -u shop-p2@scheduler.service -n 40 -
 grep -h 'Queue health\|Queue Feishu' storage/logs/laravel-*.log | tail -20
 ```
 
-实例名为 `default`、`team-1`、`team-2`、`environment`、`clone` 和 `scheduler`。进程退出后 systemd 等待 5 秒重新启动，手动执行 `systemctl stop` 会停用该实例直至再次启动。独立巡检在定时器启动 150 秒后首次触发，后续每分钟运行。故障时 `--notify` 的退出码 1 会令当轮 oneshot 显示失败，应结合定时器和下一轮检查结果判断是否已恢复。
+实例名为 `default`、`team-1`、`team-2`、`environment`、`clone` 和 `scheduler`。进程退出后 systemd 每隔 10 秒重试，不因连续崩溃触发启动次数上限。手动执行 `systemctl stop` 会停用该实例直至再次启动。独立巡检在定时器启动 150 秒后首次触发，后续每分钟运行。故障时 `--notify` 的退出码 1 会令当轮 oneshot 显示失败，应结合定时器和下一轮检查结果判断是否已恢复。
+
+宿主机经 Hyper-V 内部交换机 `ShopAgent-Mgmt`（`192.168.161.241/28`）连接测试机 eth1（`192.168.161.242/28`）。SSH 与 `woo-bt.test` 均使用该固定地址。eth0 使用 Default Switch 的 DHCP 提供默认路由。管理网卡不配网关。更换网卡或重建虚拟机后应核对接口名、主机密钥和宿主机路由。
 
 发布时保留 `.env`、`database/queue.sqlite` 及其附属文件、`storage` 和 `bin/php`。更新代码及依赖后执行迁移、`bin/php artisan event:cache` 和 `bin/php artisan queue:restart`。修改常驻调度器环境后，执行 `sudo systemctl restart shop-p2@scheduler.service`。更新单元文件时需将 `deploy/systemd/shop-p2*` 安装到 `/etc/systemd/system/` 并运行 `sudo systemctl daemon-reload`。确保 Linux 上的 `deploy/systemd/run.sh` 使用 LF 换行。
 

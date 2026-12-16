@@ -13,6 +13,7 @@ class QueueHealth extends Command
 {
     protected $signature = 'ops:queue-health {--monitor : Record scheduler heartbeat and emit alerts}
         {--notify : External check with alerts, without refreshing the scheduler heartbeat}
+        {--delivery : Read Feishu delivery state only, without sending or querying the queue}
         {--pulse : Refresh local worker leases on a remote worker host}';
 
     protected $description = '检查数据库队列消费者、积压、超时及调度器状态';
@@ -21,10 +22,13 @@ class QueueHealth extends Command
 
     public function handle(QueueWorkerProbe $probe, QueueAlerts $alerts): int
     {
-        if (count(array_filter([$this->option('monitor'), $this->option('pulse'), $this->option('notify')])) > 1) {
+        if (count(array_filter([$this->option('monitor'), $this->option('pulse'), $this->option('notify'), $this->option('delivery')])) > 1) {
             $this->error('请仅选择一种巡检模式。');
 
             return self::INVALID;
+        }
+        if ($this->option('delivery')) {
+            return $this->checkDelivery($alerts, true);
         }
         $this->metrics = [];
         $default = config('queue.default');
@@ -100,7 +104,11 @@ class QueueHealth extends Command
             $this->error($issue);
         }
         if ($this->option('monitor') || $this->option('notify')) {
-            if (! $alerts->report($issues, $this->metrics) || $failed) {
+            if (! $alerts->report($issues, $this->metrics)) {
+                return self::FAILURE;
+            }
+            $delivery = $this->checkDelivery($alerts);
+            if ($failed || $delivery !== self::SUCCESS) {
                 return self::FAILURE;
             }
             if ($this->option('monitor')) {
@@ -108,6 +116,26 @@ class QueueHealth extends Command
             }
         }
 
-        return $issues ? self::FAILURE : self::SUCCESS;
+        return $issues ? self::FAILURE : $this->checkDelivery($alerts);
+    }
+
+    private function checkDelivery(QueueAlerts $alerts, bool $standalone = false): int
+    {
+        try {
+            $status = $alerts->deliveryStatus();
+        } catch (Throwable) {
+            $status = ['status' => 'store_unavailable'];
+        }
+        if ($standalone || ! in_array($status['status'], ['disabled', 'idle', 'confirmed'], true)) {
+            $this->line(json_encode(['feishu_delivery' => $status], JSON_THROW_ON_ERROR));
+        }
+        $healthy = match ($status['status']) {
+            'disabled' => ! $standalone,
+            'pending' => $this->option('monitor'),
+            'idle', 'confirmed' => true,
+            default => false,
+        };
+
+        return $healthy ? self::SUCCESS : self::FAILURE;
     }
 }

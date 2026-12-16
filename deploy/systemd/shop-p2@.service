@@ -2,8 +2,7 @@
 Description=Shop Agent P2 %i
 After=network-online.target
 Wants=network-online.target
-StartLimitIntervalSec=120
-StartLimitBurst=10
+StartLimitIntervalSec=0
 
 [Service]
 User=deploy
@@ -11,7 +10,7 @@ WorkingDirectory=/home/deploy/.local/share/shop-agent-p2
 Environment=PATH=/home/deploy/.local/share/shop-agent-p2/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/bin/sh deploy/systemd/run.sh %i
 Restart=always
-RestartSec=5
+RestartSec=10
 KillMode=mixed
 TimeoutStopSec=7600
 UMask=0077

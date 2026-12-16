@@ -96,6 +96,20 @@ class QueueHealthTest extends TestCase
         $this->assertDatabaseCount('jobs', 1);
     }
 
+    public function test_reused_php_pid_cannot_extend_a_dead_worker_lease(): void
+    {
+        $queue = Queue::connection('environment');
+        $queue->push(new ExecuteEnvironmentSetupJob('reused'));
+        event(new JobProcessing('environment', $queue->pop('environment-setup')));
+        $this->assertDatabaseHas('queue_worker_leases', ['pid' => getmypid()]);
+        DB::table('queue_worker_leases')->update(['process_identity' => 'previous-boot:old-ticks']);
+        $this->travel(15)->seconds();
+        $this->heartbeat();
+        $this->artisan('ops:queue-health --monitor')->expectsOutput('environment-setup:reservation_timeout')->assertSuccessful();
+        $this->assertDatabaseCount('queue_worker_leases', 0);
+        $this->assertDatabaseCount('jobs', 1);
+    }
+
     public function test_worker_timeout_is_inherited_and_attempt_cleanup_does_not_touch_next_attempt(): void
     {
         $queue = Queue::connection('database');

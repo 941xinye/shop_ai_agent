@@ -2,6 +2,7 @@
 
 return [
     'health' => [
+        'alert_store' => env('QUEUE_ALERT_STORE', 'queue_alerts'),
         'limit' => max(1, (int) env('QUEUE_BACKLOG_LIMIT', 20)),
         'wait' => max(1, (int) env('QUEUE_BACKLOG_WAIT', 600)),
     ],
