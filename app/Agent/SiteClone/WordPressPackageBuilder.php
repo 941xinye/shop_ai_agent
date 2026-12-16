@@ -54,7 +54,7 @@ class WordPressPackageBuilder
         ], [
             'slug' => (string) config('site_clone.theme.slug', 'shop-agent-clone'),
             'name' => (string) config('site_clone.theme.name', 'Shop Agent Clone'),
-            'tokens_css' => (new DesignTokenExtractor())->cssVariables($tokens),
+            'tokens_css' => (new DesignTokenExtractor)->cssVariables($tokens),
             'category_banners' => $categoryBanners,
         ], $themeOutput);
 
@@ -530,7 +530,7 @@ class WordPressPackageBuilder
             @unlink($zipPath);
         }
 
-        $zip = new ZipArchive();
+        $zip = new ZipArchive;
 
         if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
             throw new RuntimeException('无法创建交付 ZIP');

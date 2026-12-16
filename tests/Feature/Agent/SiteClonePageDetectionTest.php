@@ -9,7 +9,7 @@ class SiteClonePageDetectionTest extends TestCase
 {
     public function test_woocommerce_body_classes_are_high_confidence(): void
     {
-        $detector = new PageTypeDetector();
+        $detector = new PageTypeDetector;
 
         $cases = [
             ['https://shop.example.com/cart/', 'woocommerce woocommerce-cart woocommerce-page', 'cart'],
@@ -33,7 +33,7 @@ class SiteClonePageDetectionTest extends TestCase
 
     public function test_non_woocommerce_store_is_detected_by_dom_features(): void
     {
-        $detector = new PageTypeDetector();
+        $detector = new PageTypeDetector;
         $html = <<<'HTML'
 <html><head><title>Widget</title></head><body>
 <div class="product-gallery"></div>
@@ -52,7 +52,7 @@ HTML;
 
     public function test_unknown_pages_degrade_instead_of_guessing(): void
     {
-        $result = (new PageTypeDetector())->detect('https://example.com/random-page', '<html><body><p>Hello</p></body></html>');
+        $result = (new PageTypeDetector)->detect('https://example.com/random-page', '<html><body><p>Hello</p></body></html>');
 
         $this->assertSame('unknown', $result['type']);
         $this->assertSame(0.2, $result['confidence']);
@@ -76,7 +76,7 @@ HTML;
             ['url' => 'https://example.com/contact', 'type' => 'content', 'confidence' => 0.65],
         ];
 
-        $plan = (new PageTypeDetector())->buildSamplePlan($candidates, 5);
+        $plan = (new PageTypeDetector)->buildSamplePlan($candidates, 5);
 
         $this->assertCount(5, $plan);
         $this->assertSame('home', $plan[0]['type']);

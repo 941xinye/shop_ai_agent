@@ -53,7 +53,7 @@ class SiteCloneThemeTest extends TestCase
         $this->assertDirectoryDoesNotExist($themeDir.'/woocommerce/myaccount');
 
         $this->assertFileExists($theme['zip']);
-        $zip = new \ZipArchive();
+        $zip = new \ZipArchive;
         $this->assertTrue($zip->open($theme['zip']));
         $this->assertNotFalse($zip->locateName('demo-theme/style.css'));
         $this->assertNotFalse($zip->locateName('demo-theme/woocommerce/archive-product.php'));
@@ -118,7 +118,7 @@ class SiteCloneThemeTest extends TestCase
         }
 
         $this->assertStringContainsString("do_action('woocommerce_before_shop_loop')", $archive);
-        $this->assertStringContainsString("woocommerce_product_loop_start()", $archive);
+        $this->assertStringContainsString('woocommerce_product_loop_start()', $archive);
         $this->assertStringContainsString("do_action('woocommerce_after_shop_loop_item')", $card);
         $this->assertStringContainsString("do_action('woocommerce_single_product_summary')", $single);
         $this->assertStringContainsString("do_action('woocommerce_after_single_product_summary')", $single);
@@ -129,7 +129,7 @@ class SiteCloneThemeTest extends TestCase
      */
     private function buildTheme(): array
     {
-        $tokens = (new DesignTokenExtractor())->extract([<<<'CSS'
+        $tokens = (new DesignTokenExtractor)->extract([<<<'CSS'
 :root { --color-primary: #334455; }
 body { font-family: Inter, sans-serif; font-size: 16px; color: #222; background: #fff; }
 .button { background-color: #334455; border-radius: 10px; padding: 14px 26px; }
@@ -138,10 +138,10 @@ body { font-family: Inter, sans-serif; font-size: 16px; color: #222; background:
 @media (max-width: 1000px) { .products { grid-template-columns: repeat(2, 1fr); } }
 CSS]);
 
-        return (new WooCommerceThemeBuilder())->build($tokens, [], [
+        return (new WooCommerceThemeBuilder)->build($tokens, [], [
             'slug' => 'demo-theme',
             'name' => 'Demo Theme',
-            'tokens_css' => (new DesignTokenExtractor())->cssVariables($tokens),
+            'tokens_css' => (new DesignTokenExtractor)->cssVariables($tokens),
         ], $this->dir);
     }
 

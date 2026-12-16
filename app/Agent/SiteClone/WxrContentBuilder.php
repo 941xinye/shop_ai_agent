@@ -38,7 +38,7 @@ class WxrContentBuilder
         $xml .= "    <wp:author_id>1</wp:author_id>\n";
         $xml .= "    <wp:author_login><![CDATA[admin]]></wp:author_login>\n";
         $xml .= "    <wp:author_email><![CDATA[admin@example.com]]></wp:author_email>\n";
-$xml .= "    <wp:author_display_name><![CDATA[Administrator]]></wp:author_display_name>\n";
+        $xml .= "    <wp:author_display_name><![CDATA[Administrator]]></wp:author_display_name>\n";
         $xml .= "    <wp:author_first_name><![CDATA[]]></wp:author_first_name>\n";
         $xml .= "    <wp:author_last_name><![CDATA[]]></wp:author_last_name>\n";
         $xml .= "  </wp:author>\n";

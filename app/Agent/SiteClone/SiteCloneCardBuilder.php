@@ -36,7 +36,7 @@ class SiteCloneCardBuilder
 
         $lines = [
             '**源站**：'.$run->source_url,
-            '**目标站点**：' . (string) ($parameters['site_name'] ?? $run->site_id) . '（'.(string) ($parameters['site_url'] ?? '').'）',
+            '**目标站点**：'.(string) ($parameters['site_name'] ?? $run->site_id).'（'.(string) ($parameters['site_url'] ?? '').'）',
             '**目标环境**：'.($run->environment === 'production' ? '正式环境' : '测试环境'),
             '**采样计划**：'.implode('、', $summary),
             '**限额**：最多 '.(int) config('site_clone.crawl.max_pages', 20).' 页，总下载 '.(int) round(((int) config('site_clone.crawl.max_total_bytes', 100 * 1024 * 1024)) / 1048576).' MiB',

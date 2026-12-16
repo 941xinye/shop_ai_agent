@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Agent\Integrations\FeishuClient;
 use App\Agent\SiteClone\SiteCloneCardBuilder;
 use App\Agent\SiteClone\SiteCloneCrawler;
 use App\Models\SiteCloneRun;
@@ -140,7 +141,7 @@ class CrawlSiteCloneJob implements ShouldQueue
     private function notify(SiteCloneRun $run): void
     {
         try {
-            app(\App\Agent\Integrations\FeishuClient::class)->sendCard($run->chat_id, app(SiteCloneCardBuilder::class)->statusCard($run));
+            app(FeishuClient::class)->sendCard($run->chat_id, app(SiteCloneCardBuilder::class)->statusCard($run));
         } catch (Throwable) {
             // 状态已持久化。
         }

@@ -47,7 +47,7 @@ class DesignTokenExtractor
 
     private function sanitizer(): CloneSanitizer
     {
-        return $this->sanitizer ?? new CloneSanitizer();
+        return $this->sanitizer ?? new CloneSanitizer;
     }
 
     /**

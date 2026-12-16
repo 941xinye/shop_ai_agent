@@ -115,7 +115,7 @@ class SiteCloneSecurityTest extends TestCase
 
     public function test_sanitizer_removes_scripts_events_and_dangerous_urls(): void
     {
-        $sanitizer = new CloneSanitizer();
+        $sanitizer = new CloneSanitizer;
         $html = <<<'HTML'
 <div><script>alert(1)</script><svg onload="alert(2)"></svg>
 <a href="javascript:alert(3)" onclick="x()">bad</a>

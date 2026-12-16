@@ -12,6 +12,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class SiteCloneFlowTest extends TestCase
@@ -172,7 +173,7 @@ class SiteCloneFlowTest extends TestCase
     private function awaitingRun(string $hash): SiteCloneRun
     {
         return SiteCloneRun::create([
-            'uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'uuid' => (string) Str::uuid(),
             'session_id' => FeishuBot::sessionId('oc_chat', 'ou_user'),
             'user_id' => 'ou_user',
             'chat_id' => 'oc_chat',

@@ -47,7 +47,7 @@ class WooCommerceThemeBuilder
         $this->put($themeDir.'/woocommerce/content-product.php', $this->contentProductTemplate());
         $this->put($themeDir.'/woocommerce/content-single-product.php', $this->contentSingleProductTemplate());
 
-        $tokensCss = (string) ($options['tokens_css'] ?? (new DesignTokenExtractor())->cssVariables($tokens));
+        $tokensCss = (string) ($options['tokens_css'] ?? (new DesignTokenExtractor)->cssVariables($tokens));
         $this->put($themeDir.'/assets/css/tokens.css', $tokensCss);
         $this->put($themeDir.'/assets/css/base.css', $this->baseCss());
         $this->put($themeDir.'/assets/css/woocommerce.css', $this->woocommerceCss());
@@ -1091,7 +1091,7 @@ CSS;
             throw new RuntimeException('缺少 ext-zip 扩展，无法生成主题 ZIP');
         }
 
-        $zip = new ZipArchive();
+        $zip = new ZipArchive;
 
         if (is_file($zipPath)) {
             @unlink($zipPath);

@@ -2,10 +2,12 @@
 
 namespace Tests\Feature\Agent;
 
+use App\Agent\SiteClone\DesignTokenExtractor;
 use App\Agent\SiteClone\SafeUrlFetcher;
 use App\Agent\SiteClone\SiteCloneAgent;
 use App\Agent\SiteClone\SiteCloneCardBuilder;
 use App\Agent\SiteClone\SiteCloneCrawler;
+use App\Agent\SiteClone\WordPressPackageBuilder;
 use App\Jobs\CrawlSiteCloneJob;
 use App\Jobs\PackageSiteCloneJob;
 use App\Jobs\PreflightSiteCloneJob;
@@ -15,6 +17,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class SiteCloneJobsTest extends TestCase
@@ -90,8 +93,8 @@ class SiteCloneJobsTest extends TestCase
         Queue::assertPushed(PackageSiteCloneJob::class);
 
         (new PackageSiteCloneJob($run->uuid))->handle(
-            app(\App\Agent\SiteClone\DesignTokenExtractor::class),
-            app(\App\Agent\SiteClone\WordPressPackageBuilder::class),
+            app(DesignTokenExtractor::class),
+            app(WordPressPackageBuilder::class),
             app(SiteCloneCardBuilder::class),
         );
 
@@ -103,7 +106,7 @@ class SiteCloneJobsTest extends TestCase
         $this->assertGreaterThanOrEqual(1, (int) ($run->result['content']['pages'] ?? 0));
         $this->assertSame(8, (int) ($run->result['content']['products'] ?? 0));
 
-        $zip = new \ZipArchive();
+        $zip = new \ZipArchive;
         $this->assertTrue($zip->open(Storage::disk('local')->path((string) $run->artifact_path)));
         $this->assertNotFalse($zip->locateName('site-clone-'.$run->uuid.'/content.xml'));
         $this->assertNotFalse($zip->locateName('site-clone-'.$run->uuid.'/theme/shop-agent-clone.zip'));
@@ -117,8 +120,8 @@ class SiteCloneJobsTest extends TestCase
         (new PreflightSiteCloneJob($run->uuid))->handle(app(SiteCloneCrawler::class), app(SiteCloneCardBuilder::class));
         (new CrawlSiteCloneJob($run->uuid))->handle(app(SiteCloneCrawler::class));
         (new PackageSiteCloneJob($run->uuid))->handle(
-            app(\App\Agent\SiteClone\DesignTokenExtractor::class),
-            app(\App\Agent\SiteClone\WordPressPackageBuilder::class),
+            app(DesignTokenExtractor::class),
+            app(WordPressPackageBuilder::class),
             app(SiteCloneCardBuilder::class),
         );
 
@@ -158,7 +161,7 @@ class SiteCloneJobsTest extends TestCase
     private function makeRun(string $status): SiteCloneRun
     {
         return SiteCloneRun::create([
-            'uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'uuid' => (string) Str::uuid(),
             'session_id' => 'feishu_oc_chat_ou_user',
             'user_id' => 'ou_user',
             'chat_id' => 'oc_chat',

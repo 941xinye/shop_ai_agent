@@ -11,7 +11,7 @@ class SiteCloneWxrTest extends TestCase
 {
     public function test_wxr_is_valid_and_contains_pages_categories_and_products_only(): void
     {
-        $xml = (new WxrContentBuilder())->build([
+        $xml = (new WxrContentBuilder)->build([
             'pages' => [
                 ['title' => '关于 & 我们', 'slug' => 'about-us', 'content' => '<p>授权与信任内容</p>', 'excerpt' => '摘要'],
                 ['title' => '退换货政策', 'slug' => 'returns', 'content' => '<p>7 天无理由</p>'],
@@ -34,7 +34,7 @@ class SiteCloneWxrTest extends TestCase
             ]],
         ], 'https://target.example.com');
 
-        $document = new DOMDocument();
+        $document = new DOMDocument;
         $this->assertTrue($document->loadXML($xml), 'WXR 必须是合法 XML');
 
         $xpath = new DOMXPath($document);
