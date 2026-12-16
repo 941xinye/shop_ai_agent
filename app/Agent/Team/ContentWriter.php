@@ -77,6 +77,11 @@ class ContentWriter
         return ['issues' => array_values($issues), 'review_count' => count($lines), 'evidence_count' => count($used), 'reviews' => $rows, 'source' => $url, 'metrics' => $metrics];
     }
 
+    public function health(object $task): array
+    {
+        return ProductHealth::inspect($this, $task, $this->stores->find($task->store_name) ?? []);
+    }
+
     public function product(object $task): array
     {
         return $this->snapshot($task, $this->currentProduct($task));
@@ -84,6 +89,9 @@ class ContentWriter
 
     public function currentProduct(object $task): array
     {
+        if (! ProductBatch::matchesSite($task, $this->stores->find($task->store_name))) {
+            throw new DomainException('批次站点已变更，请重新提交。');
+        }
         try {
             $product = $this->stores->wooCommerceFor($task->store_name)?->getProductBySku($task->sku);
         } catch (ConnectionException) {
@@ -101,6 +109,10 @@ class ContentWriter
                 404 => '店铺商品接口不存在，请检查 REST 地址。',
                 default => '店铺商品接口异常，请稍后重试。',
             });
+        }
+
+        if (! empty($task->batch_no) && ($product['status'] ?? null) !== 'publish') {
+            throw new DomainException('未找到已发布的商品，请核对 SKU。');
         }
 
         return $product;
@@ -130,7 +142,7 @@ class ContentWriter
             return [];
         }
         $site = $this->stores->find($task->store_name);
-        if (($site['driver'] ?? null) !== 'woocommerce') {
+        if (($site['driver'] ?? null) !== 'woocommerce' || ! ProductBatch::matchesSite($task, $site)) {
             throw new DomainException('站点已变更，请重新提交。');
         }
         $brief = ProductBrief::build($product, $site, $voc['issues'], $task->locale);

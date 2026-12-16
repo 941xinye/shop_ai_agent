@@ -36,7 +36,7 @@ class NotifyContentStep implements ShouldQueue
         $step->where('notification_status', 'sending')->where('notification_attempts', $attempt);
         try {
             $task = DB::table('team_tasks')->find($this->taskId);
-            $progress = $this->agent !== 'geo' && (clone $step)->value('status') === 'succeeded';
+            $progress = ! in_array($this->agent, ['geo', 'health'], true) && (clone $step)->value('status') === 'succeeded';
             if (! $task || $task->status === 'cancelled' || ($progress && $task->status !== 'running')) {
                 $step->update(['notification_status' => 'skipped']);
 

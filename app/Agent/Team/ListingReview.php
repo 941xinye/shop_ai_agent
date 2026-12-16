@@ -40,7 +40,13 @@ final class ListingReview
             if ($action === 'listing_request') {
                 $task = DB::table('team_tasks')->where('task_no', $value['id'])->lockForUpdate()->first();
                 if (! $task || $task->status !== 'succeeded' || $task->chat_id !== $chat || $task->requester_id !== $actor
-                    || $task->card_message_id !== $message || ! ($site = $this->site($task->store_name))) {
+                    || $task->card_message_id !== $message || ! ($site = $this->site($task->store_name))
+                    || ! ProductBatch::matchesSite($task, $site)) {
+                    return $denied;
+                }
+                $output = DB::table('team_subtasks')->where(['task_id' => $task->id, 'agent' => 'geo', 'status' => 'succeeded'])->value('output_json');
+                $draft = json_decode($output ?? '{}', true);
+                if (! isset($draft['product']['id']) || ($draft['brief']['ready_for_downstream'] ?? false) !== true) {
                     return $denied;
                 }
                 $previous = DB::table('listing_reviews')->where('task_id', $task->id)->lockForUpdate()->get();

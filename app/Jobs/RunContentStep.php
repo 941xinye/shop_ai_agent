@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Agent\Team\ContentDelivery;
 use App\Agent\Team\ContentTasks;
 use App\Agent\Team\ContentWriter;
+use App\Agent\Team\ProductHealth;
 use App\Agent\Team\TeamArtifacts;
 use App\Agent\Team\TeamLeadAgent;
 use App\Agent\Team\TeamTaskBus;
@@ -70,7 +71,10 @@ class RunContentStep implements ShouldQueue
                 'lead' => $lead->plan($task),
                 'voc' => $writer->analyze($task->fetch_url ? Crypt::decryptString($task->fetch_url) : $task->reviews, $active),
                 'product' => $writer->product($task),
-                'geo' => $writer->article($task, $this->result('voc'), $active, $this->result('product')),
+                'health' => $writer->health($task),
+                'geo' => $task->batch_no
+                    ? $writer->article($task, ['issues' => []], $active, ProductHealth::verifiedProduct($this->result('health')))
+                    : $writer->article($task, $this->result('voc'), $active, $this->result('product')),
             };
         } catch (DomainException $e) {
             $tasks->stop($this->taskId, $e->getMessage(), $this->agent, $this->token);
@@ -95,13 +99,16 @@ class RunContentStep implements ShouldQueue
             if ($this->agent === 'lead') {
                 TeamTaskBus::install($this->taskId, $output);
             }
-            if ($this->steps()->where('status', '!=', 'succeeded')->exists()) {
+            $remaining = $this->steps()->where('status', '!=', 'succeeded')->exists();
+            if ($remaining) {
                 TeamTaskBus::dispatchReadySubtasks($this->taskId);
             } else {
                 DB::table('team_tasks')->where('id', $this->taskId)->update($end);
             }
 
-            ContentDelivery::queueNotification($this->taskId, $this->agent);
+            if ($this->agent !== 'health' || ! $remaining) {
+                ContentDelivery::queueNotification($this->taskId, $this->agent);
+            }
 
             return true;
         });

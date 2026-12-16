@@ -15,12 +15,20 @@ class ContentTasks
 
     public function handleText(string $text, string $session, string $chat, string $user, string $message): bool
     {
-        if (! preg_match('/^(内容矩阵|任务状态|取消任务)(?:\s+(.+))?$/us', trim($text), $matches)) {
+        if (! preg_match('/^(内容矩阵|任务状态|取消任务|商品体检|批量草稿|批次状态|取消批次)(?:\s+(.+))?$/us', trim($text), $matches)) {
             return false;
         }
         $args = $matches[2] ?? '';
         if ($chat === '' || in_array($user, ['', 'unknown'], true)) {
             $reply = '缺少发起人或会话信息。';
+        } elseif (in_array($matches[1], ['商品体检', '批量草稿', '批次状态', '取消批次'], true)) {
+            $owner = ['session_id' => $session, 'chat_id' => $chat, 'requester_id' => $user];
+            $batch = new ProductBatch($this->stores);
+            $reply = match ($matches[1]) {
+                '取消批次' => $batch->cancel($args, $owner, $this),
+                '批次状态' => $batch->status($args, $owner),
+                default => $batch->create($matches[1], $args, $owner, $message),
+            };
         } elseif ($matches[1] === '内容矩阵') {
             $reply = $this->create($args, $session, $chat, $user, $message);
         } else {
@@ -95,9 +103,15 @@ class ContentTasks
         $task = DB::table('team_tasks')->find($id);
         $steps = DB::table('team_subtasks')->where('task_id', $id)->orderBy('step_no')->get();
         $lines = ["任务 {$task->task_no} · {$task->status}"];
+        if ($task->batch_no) {
+            $lines[] = "$task->batch_no · $task->store_name / $task->sku";
+        }
         foreach ($steps as $step) {
             $lines[] = strtoupper($step->agent).' · '.$step->status;
             $output = json_decode($step->output_json ?? '{}', true);
+            if (isset($output['health'])) {
+                $lines[] = ProductHealth::summary($output['health']);
+            }
             if (isset($output['metrics'])) {
                 $lines[] = ReviewStats::summary($output['metrics']);
             }

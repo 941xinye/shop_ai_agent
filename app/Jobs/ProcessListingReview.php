@@ -124,7 +124,7 @@ class ProcessListingReview implements ShouldQueue
             if ($row->message_id) {
                 $client->updateCard($row->message_id, $card);
             } else {
-                $client->replyCard($task->message_id, $card);
+                $client->replyCard($task->batch_no ? $task->card_message_id : $task->message_id, $card);
             }
         } catch (Throwable) {
             // Never resubmit a store update because a notification failed.

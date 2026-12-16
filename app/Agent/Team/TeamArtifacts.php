@@ -12,6 +12,7 @@ class TeamArtifacts
         $files = match ($step->agent) {
             'lead' => ['plan.json' => $result],
             'product' => ['product.json' => $result],
+            'health' => ['report.json' => $result],
             'voc' => [
                 'report.md' => ReviewStats::report($result),
                 'report.json' => array_diff_key($result, ['reviews' => true]),
@@ -61,7 +62,7 @@ class TeamArtifacts
             ->select('s.id', 's.agent', 't.task_no')->whereIn('s.status', ['failed', 'cancelled'])
             ->where('s.finished_at', '<', now()->subHour())
             ->eachById(function ($row) use ($disk) {
-                if (! preg_match('/^T[A-Z0-9]{26}$/D', $row->task_no) || ! in_array($row->agent, ['lead', 'product', 'voc', 'geo'], true)) {
+                if (! preg_match('/^T[A-Z0-9]{26}$/D', $row->task_no) || ! in_array($row->agent, ['lead', 'product', 'voc', 'geo', 'health'], true)) {
                     return;
                 }
                 foreach ($disk->files($row->task_no.'/'.$row->agent) as $path) {

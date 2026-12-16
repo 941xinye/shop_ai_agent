@@ -33,20 +33,23 @@ class TeamCard
                     report($e);
                     $response = $this->client->sendCard($task->chat_id, $card);
                 }
+            } elseif ($task->batch_no) {
+                $response = $this->client->sendCard($task->chat_id, $card);
             } else {
                 $response = $this->client->replyCard($task->message_id, $card);
             }
             $message = $response['data']['message_id'] ?? null;
-            if (is_string($message) && $message !== '') {
-                DB::table('team_tasks')->where('id', $id)->update(['card_message_id' => $message]);
+            if (! is_string($message) || trim($message) === '') {
+                throw new \RuntimeException('飞书未返回任务卡片消息 ID。');
             }
+            DB::table('team_tasks')->where('id', $id)->update(['card_message_id' => $message]);
         });
     }
 
     private function build(object $task, bool $primary): array
     {
         $labels = ['pending' => '排队中', 'running' => '执行中', 'succeeded' => '已完成', 'cancelled' => '已取消', 'failed' => '失败'];
-        $names = ['lead' => '任务规划', 'product' => '读取商品', 'voc' => '评论分析', 'geo' => '生成草稿'];
+        $names = ['lead' => '任务规划', 'product' => '读取商品', 'voc' => '评论分析', 'geo' => '生成草稿', 'health' => '商品体检'];
         $steps = DB::table('team_subtasks')->where('task_id', $task->id)->orderBy('step_no')->get();
         $details = [];
         $lines = [];
@@ -56,13 +59,17 @@ class TeamCard
             $review = DB::table('listing_reviews as r')->join('listing_review_events as e', 'r.id', '=', 'e.review_id')
                 ->where('r.task_id', $task->id)->where('e.status', 'requested')->orderByDesc('e.id')->first(['r.id', 'r.status', 'r.expires_at']);
             $canRequest = $primary && (! $review || in_array($review->status, ['expired', 'failed', 'conflict'], true))
-                && app(ListingReview::class)->site($task->store_name);
+                && ($site = app(ListingReview::class)->site($task->store_name))
+                && ProductBatch::matchesSite($task, $site);
         }
         foreach ($steps as $step) {
             $deps = json_decode($step->depends_on, true);
             $prefix = $step->step_no ? $step->step_no.'. ' : '';
             $lines[] = $prefix.$names[$step->agent].' · '.$labels[$step->status].($deps ? '（依赖步骤 '.implode('、', $deps).'）' : '');
             $data = json_decode($step->output_json ?? '{}', true);
+            if (isset($data['health'])) {
+                $details[] = ProductHealth::summary($data['health']);
+            }
             if (isset($data['metrics'])) {
                 $details[] = ReviewStats::summary($data['metrics']);
             }
@@ -83,6 +90,11 @@ class TeamCard
             }
         }
         $sections = ["{$task->store_name} / {$task->sku}\n{$task->task_no}", implode("\n", $lines)];
+        $mode = '内容矩阵';
+        if ($task->batch_no) {
+            $mode = $steps->count() === 1 ? '商品体检' : '批量草稿';
+            $sections[] = "批次状态 $task->batch_no";
+        }
         if ($review) {
             $sections[] = "测试站审批 {$review->id}\n".ListingReviewCard::label($review->status);
         }
@@ -90,7 +102,7 @@ class TeamCard
             $sections[] = $task->error;
         }
         if ($task->status === 'succeeded') {
-            $sections[] = "请核对引文和商品参数。\n服务器产物：storage/app/team/{$task->task_no}/";
+            $sections[] = ($task->batch_no ? '请核对商品资料。' : '请核对引文和商品参数。')."\n服务器产物：storage/app/team/{$task->task_no}/";
         } elseif (in_array($task->status, ['running', 'pending'], true)) {
             $sections[] = "任务状态 {$task->task_no}\n取消任务 {$task->task_no}";
         }
@@ -109,7 +121,7 @@ class TeamCard
             'header' => ['template' => match ($task->status) {
                 'succeeded' => 'green','failed' => 'red','cancelled' => 'grey',default => 'blue'
             },
-                'title' => ['tag' => 'plain_text', 'content' => '内容矩阵 · '.$labels[$task->status]]],
+                'title' => ['tag' => 'plain_text', 'content' => $mode.' · '.$labels[$task->status]]],
             'elements' => $elements];
     }
 }
