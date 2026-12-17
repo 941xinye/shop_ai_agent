@@ -33,7 +33,7 @@ if (! defined('FQDB') || realpath(FQDB) !== DB_PATH || ! WP_HTTP_BLOCK_EXTERNAL)
 wp_set_current_user(1);
 if (($argv[1] ?? '') === 'article') {
     $post = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
-    if (($post['status'] ?? null) !== 'draft' || array_diff(array_keys($post), ['title', 'content', 'status'])) {
+    if (($post['status'] ?? null) !== 'draft' || array_diff(array_keys($post), ['title', 'content', 'status', 'slug'])) {
         exit(4);
     }
     $request = new WP_REST_Request('POST', '/wp/v2/posts');

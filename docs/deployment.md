@@ -123,6 +123,23 @@ php artisan feishu:listen
 
 Windows 下飞书服务可一键启停：`scripts/start-feishu.bat`（`start` / `status` / `stop`）。
 
+### 4.1 Windows 内容任务与本机验收站
+
+`start` 启动飞书监听、默认队列、建站队列、仿站队列和一个内容队列消费者。重复运行会跳过已运行的服务。调度器仍由 `watch` 或已有的外部调度服务负责。退出 `watch` 后再执行 `stop`，避免进程被重新拉起。启动器不注册系统开机任务。
+
+在项目根目录运行以下命令。更换配置前先确认队列空闲，停止旧服务后再改配置。若使用配置缓存，改完执行 `php artisan config:clear`。
+
+```powershell
+scripts\start-feishu.bat start
+scripts\start-feishu.bat status
+php artisan team:check
+```
+
+- `start` 和 `status` 检查进程、配置修改时间及内容服务。返回非零时看第一条错误，已启动的进程可能仍在运行。单独执行 `team:check` 只做数据库、队列配置及站点只读检查，不检查 PID，不发消息或写商品。未配置 WordPress 时跳过站点检查。权限检查只核对审批名单配置及 WordPress 当前账号的 `edit_posts` 能力，实际写入仍须真人审批。
+- 本机已配置 `APP_ENV=local` 和 `TEAM_P01_DIR`。该目录是当前用户的 `%LOCALAPPDATA%\ShopAgent\p01`，在 .env 中使用实际绝对路径。其他机器默认不启用。复用时须另行准备可信的独立 WordPress/WooCommerce SQLite 副本，含 `wordpress/wp-content/db.php`、`db.sqlite`、已发布商品 `TEST`、`cert.pem` 和 `key.pem`。副本与密钥不进入 Git。
+- 在本地 .env 配置测试站的 `TEAM_P01_KEY`、`TEAM_P01_SECRET`、`TEAM_P01_APPROVER`（飞书应用内 open_id），以及 `TEAM_WP_STORE=p01`、`TEAM_WP_USER`、`TEAM_WP_APP_PASSWORD`。停用时先停止服务，再清空本组配置。不要使用正式站凭据。
+- 验收站仅监听回环地址。PHP 在 19942 提供受限路由，Node 在 19943 终止 HTTPS。排障查看 `storage/logs/p01-web.log`、`p01-tls.log` 和 `team-worker.err.log`。只为该站信任指定证书。当前证书于 2027-12-17 到期，届时停止服务，换用包含 `IP:127.0.0.1` 的新证书和匹配私钥，再启动并检查状态。不要关闭 TLS 校验。
+
 打开 `http://localhost:8000/agent` 可进行流式对话；REST API 见 README「Agent API（Phase 4）」。
 
 ## 5. 生产部署步骤

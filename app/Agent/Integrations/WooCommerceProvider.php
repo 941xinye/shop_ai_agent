@@ -20,6 +20,7 @@ class WooCommerceProvider implements StoreProviderInterface
         private readonly int $timeout = 15,
         private readonly ?string $proxy = null, // 出网代理，如 http://127.0.0.1:8800
         private readonly bool $allowListingReview = false,
+        private readonly ?string $caFile = null,
     ) {}
 
     private function baseUrl(): string
@@ -78,8 +79,17 @@ class WooCommerceProvider implements StoreProviderInterface
             throw new \DomainException('请检查 HTTPS、商品编号和接口配置。');
         }
 
-        return Http::withBasicAuth($this->consumerKey, $this->consumerSecret)->withoutRedirecting()
-            ->withOptions(['proxy' => $this->proxy ?: ''])->timeout(min(20, max(1, $this->timeout)))->acceptJson();
+        return $this->request(true)->withoutRedirecting()->timeout(min(20, max(1, $this->timeout)));
+    }
+
+    private function request(bool $review = false): PendingRequest
+    {
+        $request = Http::withBasicAuth($this->consumerKey, $this->consumerSecret)->acceptJson();
+        if ($this->caFile !== null) {
+            return $request->withoutRedirecting()->withOptions(['verify' => $this->caFile, 'proxy' => '']);
+        }
+
+        return $review || $this->proxy ? $request->withOptions(['proxy' => $this->proxy ?: '']) : $request;
     }
 
     /**
@@ -88,15 +98,7 @@ class WooCommerceProvider implements StoreProviderInterface
      */
     private function get(string $endpoint, array $params = []): array
     {
-        $request = Http::withBasicAuth($this->consumerKey, $this->consumerSecret)
-            ->timeout($this->timeout)
-            ->acceptJson();
-
-        if ($this->proxy !== null && $this->proxy !== '') {
-            $request = $request->withOptions(['proxy' => $this->proxy]);
-        }
-
-        $response = $request->get($this->baseUrl().$endpoint, $params);
+        $response = $this->request()->timeout($this->timeout)->get($this->baseUrl().$endpoint, $params);
 
         if (! $response->successful()) {
             return ['error' => "WooCommerce API 调用失败：HTTP {$response->status()}", 'http_status' => $response->status(), 'body' => $response->json()];

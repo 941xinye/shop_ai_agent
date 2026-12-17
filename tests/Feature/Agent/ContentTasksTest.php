@@ -5,6 +5,7 @@ namespace Tests\Feature\Agent;
 use App\Agent\Integrations\FeishuBot;
 use App\Agent\Integrations\FeishuClient;
 use App\Agent\LLMClient;
+use App\Agent\Team\ContentTasks;
 use App\Jobs\NotifyContentStep;
 use App\Jobs\RunContentStep;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -122,8 +123,9 @@ class ContentTasksTest extends TestCase
         $voc['issues'][2]['quote'] = '虚构';
         $this->mock(LLMClient::class)->shouldReceive('chatStructured')->once()->andReturn($voc);
         $this->runStep('voc');
-        $this->assertDatabaseHas('team_tasks', ['status' => 'failed']);
-        $this->assertDatabaseHas('team_subtasks', ['agent' => 'geo', 'status' => 'cancelled']);
+        $result = json_decode(DB::table('team_subtasks')->where('agent', 'voc')->value('output_json'), true);
+        $this->assertSame(['太贵', '太重'], array_column($result['issues'], 'quote'));
+        $this->assertSame(2, $result['evidence_count']);
     }
 
     public function test_missing_specs_stop_before_second_llm_call(): void
@@ -134,6 +136,67 @@ class ContentTasksTest extends TestCase
         $this->runStep('voc');
         $this->runStep('geo');
         $this->assertStringContainsString('[INPUT_MISSING]', DB::table('team_tasks')->value('error'));
+    }
+
+    public function test_one_positive_review_produces_a_product_only_draft_with_a_supplement_hint(): void
+    {
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->twice()->andReturn(
+            ['issues' => []], Listing::draft('Watch 选购', '商品说明')
+        );
+        Http::fake(['shop.test/*' => Http::response([['id' => 22, 'name' => 'Watch', 'sku' => '001', 'attributes' => [['name' => '重量', 'options' => ['50g']]]]])]);
+        $this->message('内容矩阵 demo 001 5/5 Looks great!');
+        $this->runStep('voc');
+        $this->runStep('geo');
+        $task = DB::table('team_tasks')->sole();
+        $this->assertSame('succeeded', $task->status);
+        $summary = app(ContentTasks::class)->summary($task->id);
+        $this->assertStringContainsString('仅依据商品资料', $summary);
+        $this->assertStringContainsString("补充评论 $task->task_no", $summary);
+        $this->assertStringContainsString('商品说明', $summary);
+    }
+
+    public function test_all_invented_quotes_still_block_generation(): void
+    {
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->once()->andReturn([
+            'issues' => [['pain' => '价格', 'quote' => '不存在的原文']],
+        ]);
+        $this->message(self::COMMAND);
+        $this->runStep('voc');
+        $this->assertDatabaseHas('team_tasks', ['status' => 'failed']);
+        $this->assertDatabaseHas('team_subtasks', ['agent' => 'geo', 'status' => 'cancelled']);
+    }
+
+    public function test_supplement_is_owner_scoped_redacted_deduplicated_and_keeps_original(): void
+    {
+        $this->message(self::COMMAND);
+        $task = DB::table('team_tasks')->sole();
+        $command = "补充评论 $task->task_no\n太贵\n表带太紧 a@example.com";
+        $this->message($command, 'owner', 'early');
+        DB::table('team_tasks')->update(['status' => 'succeeded']);
+        $this->message($command, 'other', 'wrong');
+        $this->message("补充评论 $task->task_no 太慢", 'owner', 'duplicate');
+        $this->message("补充评论 $task->task_no https://example.com", 'owner', 'url');
+        $this->assertDatabaseCount('team_tasks', 1);
+        $this->message($command, 'owner', 'add');
+        $this->message($command, 'owner', 'add');
+        $this->assertDatabaseCount('team_tasks', 2);
+        $this->assertDatabaseHas('team_tasks', ['id' => $task->id, 'reviews' => $task->reviews, 'status' => 'succeeded']);
+        $this->assertDatabaseHas('team_tasks', ['supplement_of' => $task->task_no, 'reviews' => "太贵\n太重\n太慢\n表带太紧 [REDACTED]", 'status' => 'pending']);
+        config(['services.store.sites.0.url' => 'https://other.test']);
+        $this->message($command, 'owner', 'changed');
+        $this->assertDatabaseCount('team_tasks', 2);
+    }
+
+    public function test_supplement_uses_saved_web_evidence_without_refetching_the_link(): void
+    {
+        $this->message('内容矩阵 demo 001 https://example.com/reviews?secret=hidden');
+        $task = DB::table('team_tasks')->sole();
+        DB::table('team_tasks')->update(['status' => 'failed', 'fetch_url' => null]);
+        DB::table('team_subtasks')->where('agent', 'voc')->update(['status' => 'succeeded',
+            'output_json' => json_encode(['reviews' => [['text' => 'too heavy']]])]);
+        $this->message("补充评论 $task->task_no\nslow shipping", 'owner', 'add');
+        $this->assertDatabaseHas('team_tasks', ['supplement_of' => $task->task_no, 'reviews' => "too heavy\nslow shipping", 'fetch_url' => null]);
+        Http::assertNothingSent();
     }
 
     public function test_late_failure_cannot_cancel_geo_and_recovery_only_requeues_ready_steps(): void
@@ -161,7 +224,8 @@ class ContentTasksTest extends TestCase
         $issues = array_map(fn ($quote) => ['pain' => 'heavy', 'quote' => $quote], ['a', 'ab', 'abc']);
         $this->mock(LLMClient::class)->shouldReceive('chatStructured')->once()->andReturn(compact('issues'));
         $this->runStep('voc');
-        $this->assertDatabaseHas('team_tasks', ['status' => 'failed']);
+        $result = json_decode(DB::table('team_subtasks')->where('agent', 'voc')->value('output_json'), true);
+        $this->assertSame(['ab'], array_column($result['issues'], 'quote'));
     }
 
     public function test_only_the_owner_of_a_running_step_can_fail_it_and_timeout_never_replays_it(): void

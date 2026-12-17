@@ -1,6 +1,7 @@
 <?php
 
 use App\Agent\EnvironmentSetup\EnvironmentCredentialVault;
+use App\Agent\Team\ArticleReview;
 use App\Agent\Team\ContentDelivery;
 use App\Agent\Team\ContentTasks;
 use App\Agent\Team\ListingReview;
@@ -45,9 +46,10 @@ Artisan::command('ops:queue-alert-test {--send : 向运维群发送一组演练�
 })->purpose('验证飞书运维群告警及恢复投递，不改变实际巡检状态');
 Schedule::command('site-clone:prune')->everyFifteenMinutes();
 
-Artisan::command('team:recover', function (ContentDelivery $delivery, ContentTasks $tasks, ListingReview $reviews) {
+Artisan::command('team:recover', function (ContentDelivery $delivery, ContentTasks $tasks, ListingReview $reviews, ArticleReview $articles) {
     $delivery->recover($tasks);
     $reviews->recover();
+    $articles->recover();
 })->purpose('Recover stalled content tasks and Feishu notifications');
 Schedule::command('team:recover')->everyMinute()->withoutOverlapping(10);
 Artisan::command('team:prune-orphans', function () {

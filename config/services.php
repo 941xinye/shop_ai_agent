@@ -5,6 +5,18 @@ $generatedStoreSites = is_file(__DIR__.'/../storage/app/environment-setup/store-
     ? require __DIR__.'/../storage/app/environment-setup/store-sites.php'
     : [];
 
+$localSite = env('APP_ENV') === 'local' ? env('TEAM_P01_DIR') : null;
+if ($localSite) {
+    $generatedStoreSites[] = [
+        'name' => 'p01', 'label' => '本机验收站', 'driver' => 'woocommerce',
+        'environment' => 'test', 'currency' => 'USD',
+        'url' => 'https://127.0.0.1:19943', 'ca_file' => $localSite.'/cert.pem',
+        'consumer_key' => env('TEAM_P01_KEY'), 'consumer_secret' => env('TEAM_P01_SECRET'),
+        'listing_approvers' => array_values(array_filter([env('TEAM_P01_APPROVER')])),
+        'target_market' => 'UK', 'usage_scope_by_sku' => ['TEST' => ['daily wear']],
+    ];
+}
+
 return [
 
     /*
@@ -82,6 +94,7 @@ return [
     ],
 
     'store' => [
+        'p01_dir' => $localSite,
         'default' => env('STORE_DEFAULT', null), // 默认选中站点名；null = 首次使用需手动选
         'cache_enabled' => (bool) env('STORE_CACHE_ENABLED', true),
         'low_stock_threshold' => (int) env('STORE_LOW_STOCK_THRESHOLD', 5),

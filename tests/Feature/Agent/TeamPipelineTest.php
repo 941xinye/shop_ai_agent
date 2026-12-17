@@ -212,8 +212,33 @@ class TeamPipelineTest extends TestCase
             'status' => 200, 'headers' => ['content-type' => 'text/html'],
             'body' => str_ends_with($req['url'], 'robots.txt') ? '' : '<article class="comment-text">too expensive <div class="review-text">too heavy <span itemprop="reviewBody">too slow</span></div></article>',
         ]));
-        $this->expectException(\DomainException::class);
-        $source->fetch('https://example.com/reviews', fn () => true);
+        [$text] = $source->fetch('https://example.com/reviews', fn () => true);
+        $this->assertSame('too expensive too heavy too slow', $text);
+    }
+
+    public function test_mixed_reviews_produce_one_verified_issue_and_a_card_hint(): void
+    {
+        config(['team.planning' => false]);
+        $client = $this->mock(FeishuClient::class);
+        $mixed = "4/5 The cotton band feels comfortable for daily wear.\n3/5 The green color looks darker than expected.\n5/5 I like the steel case and the light weight.";
+        app(ContentTasks::class)->handleText("内容矩阵 demo 001\n$mixed", 's', 'chat', 'user', 'msg');
+        $task = DB::table('team_tasks')->sole();
+        $client->shouldReceive('replyCard')->once()->with('msg', \Mockery::on(function ($card) use ($task) {
+            $text = json_encode($card, JSON_UNESCAPED_UNICODE);
+
+            return str_contains($text, "补充评论 $task->task_no") && str_contains($text, '已核对 1 个问题');
+        }))->andReturn(['data' => ['message_id' => 'card']]);
+        $this->mock(LLMClient::class)->shouldReceive('chatStructured')->twice()->andReturn(
+            ['issues' => [['pain' => '颜色较深', 'quote' => 'The green color looks darker than expected.']]],
+            Listing::draft('Watch 指南', '重量为 50g')
+        );
+        Http::fake(['shop.test/*' => Http::response([['id' => 77, 'name' => 'Watch', 'sku' => '001', 'attributes' => [['name' => '重量', 'options' => ['50g']]]]])]);
+        $this->runJob(new RunContentStep($task->id, 'voc'));
+        $this->runJob(new RunContentStep($task->id, 'geo'));
+        $this->runJob(Queue::pushed(RefreshTeamCard::class)->first());
+        $this->assertDatabaseHas('team_tasks', ['status' => 'succeeded']);
+        $report = Storage::disk('team')->json($task->task_no.'/voc/report.json');
+        $this->assertSame([2], array_column($report['issues'], 'review_id'));
     }
 
     public function test_listing_rewrite_is_bounded_and_cannot_pass_an_unsafe_draft(): void

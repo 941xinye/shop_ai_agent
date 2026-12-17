@@ -79,8 +79,8 @@ class ReviewSource
             }
         }
         $reviews = mb_substr(implode("\n", array_unique($lines)), 0, 8000);
-        if (substr_count($reviews, "\n") < 2) {
-            throw new DomainException('[INPUT_MISSING] 未识别到三条静态评论，请逐行粘贴原文。');
+        if ($reviews === '') {
+            throw new DomainException('[INPUT_MISSING] 未识别到静态评论，请逐行粘贴原文。');
         }
 
         return [$reviews, self::publicUrl($page->finalUrl)];

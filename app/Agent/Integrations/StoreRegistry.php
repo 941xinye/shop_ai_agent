@@ -157,6 +157,7 @@ class StoreRegistry
             storeUrl: (string) ($site['url'] ?? ''),
             consumerKey: (string) ($site['consumer_key'] ?? ''),
             consumerSecret: (string) ($site['consumer_secret'] ?? ''),
+            caFile: $site['ca_file'] ?? null,
             allowListingReview: ($site['environment'] ?? '') === 'test' && ! empty($site['listing_approvers']) && is_array($site['listing_approvers']),
             timeout: (int) ($site['timeout'] ?? 15),
             proxy: $this->proxyUrl(),

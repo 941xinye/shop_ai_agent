@@ -48,23 +48,66 @@ $services = @(
 )
 
 $artisan = Join-Path $root 'artisan'
+$queueFile = Join-Path $logDir 'feishu-team-queue.txt'
+$lastQueue = 'team'
+if (Test-Path -LiteralPath $queueFile -PathType Leaf) {
+    $savedQueue = ([string](Get-Content -LiteralPath $queueFile -Raw)).Trim()
+    if ($savedQueue -match '^[a-zA-Z0-9_-]+$') { $lastQueue = $savedQueue }
+}
+# Stopping must work even when Laravel cannot boot or the queue was renamed.
+if ($Action -eq 'stop') {
+    $runtime = [pscustomobject]@{ queue = $lastQueue }
+} else {
+    $runtime = & php $artisan team:check --runtime
+    if ($LASTEXITCODE -ne 0) { throw '无法读取 Laravel 队列配置' }
+    $runtime = $runtime | ConvertFrom-Json
+}
+$services += [pscustomobject]@{
+    Name = '内容任务 worker'
+    Pattern = "artisan queue:work database --queue=$($runtime.queue)"
+    Command = "artisan queue:work database --queue=$($runtime.queue) --timeout=180 --sleep=1"
+    Out = 'team-worker.out.log'
+    Err = 'team-worker.err.log'
+}
 if ($Action -ne 'start') {
-    $services += @(
-        [pscustomobject]@{
-            Name = '内容任务 worker'
-            Pattern = 'artisan queue:work database --queue=team'
-            Command = 'artisan queue:work database --queue=team --timeout=180 --sleep=1'
-            Out = 'team-worker.out.log'
-            Err = 'team-worker.err.log'
-        },
-        [pscustomobject]@{
-            Name = 'Laravel 调度器'
-            Pattern = 'artisan schedule:work'
-            Command = 'artisan schedule:work'
-            Out = 'scheduler.out.log'
-            Err = 'scheduler.err.log'
+    $services += [pscustomobject]@{
+        Name = 'Laravel 调度器'
+        Pattern = 'artisan schedule:work'
+        Command = 'artisan schedule:work'
+        Out = 'scheduler.out.log'
+        Err = 'scheduler.err.log'
+    }
+}
+
+$router = Join-Path $PSScriptRoot 'p01-router.php'
+$tls = Join-Path $PSScriptRoot 'p01-tls.cjs'
+
+function Find-FixtureProcess([string]$Name, [string]$ScriptPath) {
+    Get-CimInstance Win32_Process -Filter "Name='$Name'" |
+        Where-Object { $_.CommandLine -and (Test-ProjectCommand $_.CommandLine $ScriptPath) }
+}
+
+function Start-Fixture([string]$PhpExe) {
+    $dir = $runtime.dir
+    foreach ($file in 'wordpress/wp-load.php','db.sqlite','cert.pem','key.pem') {
+        if (!(Test-Path -LiteralPath (Join-Path $dir $file) -PathType Leaf)) {
+            throw "本机验收站缺少 $file，请检查 TEAM_P01_DIR"
         }
-    )
+    }
+    if (!(Find-FixtureProcess 'php.exe' $router)) {
+        $web = Start-Process -FilePath $PhpExe -WorkingDirectory $dir -WindowStyle Hidden -PassThru `
+            -ArgumentList "-d memory_limit=512M -S 127.0.0.1:19942 -t wordpress `"$router`"" `
+            -RedirectStandardError (Join-Path $logDir 'p01-web.log')
+        Start-Sleep -Seconds 1
+        if ($web.HasExited) { throw '本机站启动失败，请检查端口 19942 和 p01-web.log' }
+    }
+    if (!(Find-FixtureProcess 'node.exe' $tls)) {
+        $nodeExe = & node -p 'process.execPath'
+        $proxy = Start-Process -FilePath $nodeExe -WorkingDirectory $dir -WindowStyle Hidden -PassThru `
+            -ArgumentList "`"$tls`"" -RedirectStandardError (Join-Path $logDir 'p01-tls.log')
+        Start-Sleep -Seconds 1
+        if ($proxy.HasExited) { throw '本机 HTTPS 启动失败，请检查端口 19943 和 p01-tls.log' }
+    }
 }
 
 function Test-ProjectCommand([string]$CommandLine, [string]$ScriptPath, [string]$Arguments = '') {
@@ -83,6 +126,29 @@ function Find-PhpProcesses([string]$Pattern) {
         }
 }
 
+function Test-RunningServices {
+    $cache = Get-Item -LiteralPath (Join-Path $root 'bootstrap\cache\config.php') -ErrorAction SilentlyContinue
+    $lastChange = '.env','config\services.php','config\team.php' | ForEach-Object { Get-Item -LiteralPath (Join-Path $root $_) -Force -ErrorAction SilentlyContinue } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($cache) {
+        if ($cache.LastWriteTime -lt $lastChange.LastWriteTime) { throw '配置缓存过期，请执行 php artisan config:clear 后重启' }
+        $lastChange = $cache
+    }
+    foreach ($s in $services) {
+        if ($s.Command -eq 'artisan schedule:work') { continue }
+        $processes = @(Find-PhpProcesses $s.Pattern)
+        if (!$processes.Count) { throw "$($s.Name) 未运行，请查看 $($s.Err)" }
+        foreach ($process in $processes) {
+            if ($process.CreationDate -lt $lastChange.LastWriteTime) {
+                throw "$($s.Name) 启动后配置发生变化，请在任务空闲时执行 stop 再 start"
+            }
+        }
+    }
+    if (!(Find-PhpProcesses 'artisan feishu:websocket-worker')) { throw '飞书事件处理进程未运行' }
+    & php $artisan team:check
+    if ($LASTEXITCODE -ne 0) { throw '内容服务自检未通过，请按提示排查后重新启动' }
+}
+
 function Show-Status {
     foreach ($s in $services) {
         $procs = @(Find-PhpProcesses $s.Pattern)
@@ -97,6 +163,9 @@ function Show-Status {
 }
 
 function Stop-Services {
+    foreach ($p in @((Find-FixtureProcess 'php.exe' $router); (Find-FixtureProcess 'node.exe' $tls))) {
+        if ($p) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
     foreach ($pattern in @($services.Pattern) + @('artisan feishu:websocket-worker')) {
         foreach ($p in @(Find-PhpProcesses $pattern)) {
             Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
@@ -127,6 +196,13 @@ function Start-Services {
         New-Item -ItemType Directory -Path $logDir -Force | Out-Null
     }
 
+    if ($lastQueue -cne $runtime.queue -and (Find-PhpProcesses "artisan queue:work database --queue=$lastQueue")) {
+        throw '内容队列名已改变，请先停止旧服务'
+    }
+    if ($lastQueue -cne $runtime.queue) {
+        Set-Content -LiteralPath $queueFile -Value $runtime.queue -Encoding ascii
+    }
+    if ($runtime.dir) { Start-Fixture $phpExe }
     foreach ($s in $services) {
         $running = @(Find-PhpProcesses $s.Pattern)
 
@@ -150,10 +226,7 @@ function Start-Services {
     if ($Action -eq 'watch') { return }
     Start-Sleep -Seconds 5
 
-    if (@(Find-PhpProcesses 'artisan feishu:listen').Count -eq 0) {
-        Write-Host '飞书监听启动失败，请查看 storage\logs\feishu-listen.err.log 或 agent 日志。' -ForegroundColor Red
-        return
-    }
+    Test-RunningServices
 
     Write-Host '后台服务已启动，可在飞书里发送 /help 验证。' -ForegroundColor Green
 }
@@ -168,5 +241,8 @@ switch ($Action) {
     }
     'start' { Start-Services }
     'stop' { Stop-Services }
-    'status' { Show-Status }
+    'status' {
+        Show-Status
+        Test-RunningServices
+    }
 }

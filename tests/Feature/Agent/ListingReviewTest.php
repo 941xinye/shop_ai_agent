@@ -12,6 +12,7 @@ use App\Agent\Team\ListingDraft;
 use App\Agent\Team\ListingReview;
 use App\Agent\Team\TeamCard;
 use App\Jobs\ProcessListingReview;
+use App\Jobs\ReconcileArticle;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
@@ -33,6 +34,14 @@ class ListingReviewTest extends TestCase
     private int $writes = 0;
 
     private bool $articleTimeout = false;
+
+    private array $posts = [];
+
+    private int $articleAttempts = 0;
+
+    private ?array $articleDenied = null;
+
+    private ?\Closure $duringArticlePost = null;
 
     private bool $timeout = false;
 
@@ -56,11 +65,29 @@ class ListingReviewTest extends TestCase
             'short_description' => 'Old summary', 'description' => '<p>Original</p>', 'attributes' => array_map(fn ($name, $value) => ['name' => $name, 'options' => [$value], 'visible' => true],
                 ['Weight', 'Case', 'Band', 'Color'], ['50g', 'Steel', 'Cotton', 'Green'])];
         Http::fake(['shop.test/*' => function ($request) {
+            if ($request->method() === 'GET' && str_contains($request->url(), '/wp-json/wp/v2/posts')) {
+                $this->assertSame('edit', $request['context']);
+                if (str_contains($request->url(), '/posts/41?')) {
+                    return Http::response($this->posts[0]);
+                }
+                $this->assertSame(DB::table('article_reviews')->value('draft_slug'), $request['slug']);
+
+                return Http::response($this->posts);
+            }
             if ($request->method() === 'POST') {
+                $this->articleAttempts++;
+                if ($this->duringArticlePost) {
+                    ($this->duringArticlePost)();
+                }
                 $this->assertSame('https://shop.test/wp-json/wp/v2/posts', $request->url());
                 $this->assertSame('draft', $request['status']);
                 $this->assertStringContainsString('50g', $request['content']);
+                if ($this->articleDenied !== null) {
+                    return Http::response($this->articleDenied, 403);
+                }
                 if ($this->articleTimeout) {
+                    $this->posts[] = ['id' => 41, 'status' => 'draft', 'slug' => $request['slug'],
+                        'title' => ['raw' => $request['title']], 'content' => ['raw' => $request['content']]];
                     throw new ConnectionException('timeout');
                 }
                 if ($dir = getenv('LISTING_WP_FIXTURE')) {
@@ -204,7 +231,142 @@ class ListingReviewTest extends TestCase
         $this->assertStringContainsString('结果未知', $service->handle('批准文章', $args, $owner));
         $this->assertStringContainsString('禁止重复', $service->handle('批准文章', $args, $owner));
         $this->assertStringContainsString('禁止重复', $service->handle('文章预览', 'T1', $owner));
+        $this->assertDatabaseHas('article_reviews', ['status' => 'uncertain']);
+    }
+
+    private function lostResponse(): array
+    {
+        $this->pending();
+        $this->articleTimeout = true;
+        config(['queue.default' => 'database', 'team.wordpress' => ['store' => 'test', 'user' => 'editor', 'password' => 'fixture'],
+            'services.store.sites.0.listing_approvers' => ['owner']]);
+        $service = app(ArticleReview::class);
+        $owner = ['session_id' => 'session', 'requester_id' => 'owner', 'chat_id' => 'group'];
+        $args = str($service->handle('文章预览', 'T1', $owner))->afterLast('批准文章 ')->toString();
+        $this->assertStringContainsString('结果未知', $service->handle('批准文章', $args, $owner));
+
+        return [$service, $owner, $args];
+    }
+
+    public function test_owner_reconciles_lost_response_once_and_evidence_excludes_credentials(): void
+    {
+        [$service, $owner, $args] = $this->lostResponse();
+        $this->assertStringContainsString('T1', $service->handle('待核对文章', '', $owner));
+        $other = ['chat_id' => 'other'] + $owner;
+        $this->assertStringNotContainsString('T1', $service->handle('待核对文章', '', $other));
+        $this->assertStringContainsString('权限', $service->handle('核对文章', 'T1', $other));
+        $this->assertStringContainsString('不匹配', $service->handle('核对文章', 'T1 99', $owner));
+        $this->assertStringContainsString('#41', $service->handle('核对文章', 'T1', $owner));
+        $this->assertStringContainsString('#41', $service->handle('批准文章', $args, $owner));
+        $this->assertStringContainsString('#41', $service->handle('文章状态', 'T1', $owner));
+        $this->assertSame(1, $this->articleAttempts);
+        $this->assertSame(['previewed', 'approved', 'connection_error', 'mismatch', 'reconciled', 'duplicate_blocked'],
+            DB::table('article_review_events')->orderBy('id')->pluck('event')->all());
+        $this->artisan('team:evidence T1')->expectsOutputToContain('reconciled')
+            ->doesntExpectOutputToContain(explode(' ', $args)[1])->doesntExpectOutputToContain('token_hash')
+            ->doesntExpectOutputToContain('owner')->assertSuccessful();
+    }
+
+    public function test_no_match_ambiguous_edited_and_published_posts_cannot_unlock_a_second_post(): void
+    {
+        [$service, $owner, $args] = $this->lostResponse();
+        $post = $this->posts[0];
+        foreach ([[], [$post, $post], [['slug' => 'other'] + $post], [['content' => ['raw' => 'changed']] + $post],
+            [['status' => 'publish'] + $post]] as $items) {
+            $this->posts = $items;
+            $this->assertStringContainsString('禁止重复', $service->handle('核对文章', 'T1', $owner));
+            $service->handle('批准文章', $args, $owner);
+            $this->assertDatabaseHas('article_reviews', ['status' => 'uncertain', 'post_id' => null]);
+        }
+        $this->assertSame(1, $this->articleAttempts);
+    }
+
+    public function test_worker_death_recovers_via_delayed_job_without_reposting(): void
+    {
+        [$service] = $this->lostResponse();
+        DB::table('article_reviews')->update(['status' => 'writing']);
+        $service->recover();
         $this->assertDatabaseHas('article_reviews', ['status' => 'writing']);
+        $this->travel(6)->minutes();
+        $job = Queue::pushed(ReconcileArticle::class)->sole();
+        $job->handle($service);
+        $job->handle($service);
+        $this->assertDatabaseHas('article_reviews', ['status' => 'created', 'post_id' => 41]);
+        $this->assertDatabaseHas('article_review_events', ['event' => 'stalled']);
+        $this->assertSame(1, DB::table('article_review_events')->where('event', 'reconciled')->count());
+        $this->assertSame(1, $this->articleAttempts);
+    }
+
+    public function test_legacy_write_requires_explicit_id_and_matching_raw_content(): void
+    {
+        [$service, $owner] = $this->lostResponse();
+        DB::table('article_reviews')->update(['draft_slug' => null, 'status' => 'writing']);
+        $this->travel(6)->minutes();
+        $this->artisan('team:recover')->assertSuccessful();
+        $this->assertDatabaseHas('article_review_events', ['event' => 'needs_id']);
+        $this->assertStringContainsString('#41', $service->handle('核对文章', 'T1 41', $owner));
+        $this->assertSame(1, $this->articleAttempts);
+    }
+
+    public function test_reentrant_approval_while_post_is_in_flight_does_not_post_again(): void
+    {
+        $this->pending();
+        config(['team.wordpress' => ['store' => 'test', 'user' => 'editor', 'password' => 'fixture'], 'services.store.sites.0.listing_approvers' => ['owner']]);
+        $service = app(ArticleReview::class);
+        $owner = ['session_id' => 'session', 'requester_id' => 'owner', 'chat_id' => 'group'];
+        $args = str($service->handle('文章预览', 'T1', $owner))->afterLast('批准文章 ')->toString();
+        $this->duringArticlePost = function () use ($service, $args, $owner) {
+            $this->duringArticlePost = null;
+            $this->assertStringContainsString('写入中', $service->handle('批准文章', $args, $owner));
+        };
+        $this->assertStringContainsString('草稿已创建', $service->handle('批准文章', $args, $owner));
+        $this->assertSame(1, $this->articleAttempts);
+        $this->assertDatabaseHas('article_review_events', ['event' => 'duplicate_blocked', 'status' => 'writing']);
+    }
+
+    public function test_automatic_check_stops_on_empty_result_and_manual_recheck_can_recover(): void
+    {
+        [$service, $owner] = $this->lostResponse();
+        $saved = $this->posts;
+        $this->posts = [];
+        $this->travel(6)->minutes();
+        $service->recover();
+        $this->posts = $saved;
+        $service->recover();
+        $this->assertDatabaseHas('article_reviews', ['status' => 'uncertain']);
+        $this->assertSame(1, DB::table('article_review_events')->where('event', 'not_found')->count());
+        config(['services.store.sites.0.listing_approvers' => []]);
+        $this->assertStringContainsString('权限', $service->handle('核对文章', 'T1', $owner));
+        config(['services.store.sites.0.listing_approvers' => ['owner']]);
+        $this->assertStringContainsString('#41', $service->handle('核对文章', 'T1', $owner));
+        $this->assertSame(1, $this->articleAttempts);
+    }
+
+    public function test_permission_rejection_invalidates_previous_approval(): void
+    {
+        $this->pending();
+        $this->articleDenied = ['code' => 'rest_cannot_create', 'data' => ['status' => 403]];
+        config(['team.wordpress' => ['store' => 'test', 'user' => 'editor', 'password' => 'fixture'], 'services.store.sites.0.listing_approvers' => ['owner']]);
+        $service = app(ArticleReview::class);
+        $owner = ['session_id' => 'session', 'requester_id' => 'owner', 'chat_id' => 'group'];
+        $args = str($service->handle('文章预览', 'T1', $owner))->afterLast('批准文章 ')->toString();
+        $this->assertStringContainsString('重新预览', $service->handle('批准文章', $args, $owner));
+        $this->assertStringContainsString('过期', $service->handle('批准文章', $args, $owner));
+        $this->assertSame(1, $this->articleAttempts);
+        $this->assertDatabaseHas('article_review_events', ['event' => 'rejected_403']);
+    }
+
+    public function test_proxy_denial_cannot_reopen_an_unconfirmed_write(): void
+    {
+        $this->pending();
+        $this->articleDenied = [];
+        config(['team.wordpress' => ['store' => 'test', 'user' => 'editor', 'password' => 'fixture'], 'services.store.sites.0.listing_approvers' => ['owner']]);
+        $service = app(ArticleReview::class);
+        $owner = ['session_id' => 'session', 'requester_id' => 'owner', 'chat_id' => 'group'];
+        $args = str($service->handle('文章预览', 'T1', $owner))->afterLast('批准文章 ')->toString();
+        $this->assertStringContainsString('结果未知', $service->handle('批准文章', $args, $owner));
+        $this->assertStringContainsString('禁止重复', $service->handle('文章预览', 'T1', $owner));
+        $this->assertSame(1, $this->articleAttempts);
     }
 
     public function test_media_is_private_versioned_and_requires_review(): void

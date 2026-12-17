@@ -38,11 +38,14 @@ class ContentWriter
                 ],
             ],
         ]);
+        if (! is_array($result['issues'] ?? null) || ! array_is_list($result['issues'])) {
+            throw new DomainException('[VOC_INVALID] 评论分析格式异常，请重试任务。');
+        }
         $rows = ReviewStats::attribute($rows, $result['attributions'] ?? []);
         $metrics = ReviewStats::compute($rows);
         $issues = [];
         $used = [];
-        foreach (is_array($result['issues'] ?? null) ? $result['issues'] : [] as $item) {
+        foreach ($result['issues'] as $item) {
             $pain = $item['pain'] ?? null;
             $quote = $item['quote'] ?? null;
             if (! is_string($pain) || ! is_string($quote) || mb_strlen($pain) > 120 || mb_strlen($quote) > 160) {
@@ -70,8 +73,8 @@ class ContentWriter
                 break;
             }
         }
-        if (count($issues) < 3) {
-            throw new DomainException('[INPUT_MISSING] 请每行粘贴一条评论，至少三条，需能提取三个不同痛点及独立原文证据。');
+        if (! $issues && $result['issues']) {
+            throw new DomainException('[VOC_INVALID] 模型返回的问题均无法核对原文，请重试或补充评论。');
         }
 
         return ['issues' => array_values($issues), 'review_count' => count($lines), 'evidence_count' => count($used), 'reviews' => $rows, 'source' => $url, 'metrics' => $metrics];

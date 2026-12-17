@@ -28,7 +28,7 @@ final class ReviewStats
         ], '[REDACTED]', $text);
     }
 
-    public static function normalize(string $text): array
+    public static function normalize(string $text, int $limit = 200): array
     {
         $rows = [];
         $seen = [];
@@ -44,7 +44,7 @@ final class ReviewStats
                 $rating = (int) $match[1];
             }
             $rows[] = ['review_id' => count($rows) + 1, 'text' => $line, 'rating' => $rating];
-            if (count($rows) >= 200) {
+            if (count($rows) >= $limit) {
                 break;
             }
         }
@@ -148,6 +148,29 @@ final class ReviewStats
         return trim("评论 {$metrics['review_count']} 条，含评分 {$metrics['rated_count']} 条，均分 {$average}，差评率 {$rate} ".implode(' ', $metrics['flags']));
     }
 
+    public static function evidenceSummary(array $result): string
+    {
+        $count = count($result['issues']);
+
+        return $count ? "已核对 {$count} 个问题及对应原文。" : '没有提取到明确问题，草稿仅依据商品资料。';
+    }
+
+    public static function guidance(object $task, ?array $voc): string
+    {
+        if ($task->batch_no) {
+            return '';
+        }
+        $lines = [];
+        if ($task->supplement_of ?? null) {
+            $lines[] = "补充自 {$task->supplement_of}";
+        }
+        if (in_array($task->status, ['succeeded', 'failed', 'cancelled'], true) && count($voc['issues'] ?? []) < 3) {
+            $lines[] = "如有更多反馈，发送「补充评论 {$task->task_no}」并换行粘贴新评论。将新建任务，可能产生模型费用。";
+        }
+
+        return implode("\n", $lines);
+    }
+
     public static function report(array $result): string
     {
         $metrics = $result['metrics'];
@@ -160,6 +183,7 @@ final class ReviewStats
             $lines[] = '没有匹配到已配置的问题短语。';
         }
         $lines[] = '## 原文证据';
+        $lines[] = self::evidenceSummary($result);
         foreach ($result['issues'] as $issue) {
             $lines[] = "评论 #{$issue['review_id']} · {$issue['pain']}\n\n> {$issue['quote']}";
         }

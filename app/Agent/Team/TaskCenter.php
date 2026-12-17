@@ -71,6 +71,13 @@ final class TaskCenter
         if ($task->retry_of) {
             $lines[] = "原任务 $task->retry_of";
         }
+        if ($task->supplement_of) {
+            $lines[] = "补充自 $task->supplement_of";
+        }
+        $article = DB::table('article_reviews')->where('task_id', $task->id)->first();
+        if ($article) {
+            $lines[] = ArticleReview::summary($task->task_no, $article);
+        }
         $lines[] = '已完成步骤 '.$steps->where('status', 'succeeded')->count().'/'.$steps->count();
         foreach ($steps as $step) {
             $lines[] = strtoupper($step->agent).' · '.self::STATES[$step->status].($step->notification_status === 'failed' ? ' · 通知失败' : '');

@@ -62,6 +62,7 @@ class TeamCard
                 && ($site = app(ListingReview::class)->site($task->store_name))
                 && ProductBatch::matchesSite($task, $site);
         }
+        $voc = null;
         foreach ($steps as $step) {
             $deps = json_decode($step->depends_on, true);
             $prefix = $step->step_no ? $step->step_no.'. ' : '';
@@ -72,6 +73,8 @@ class TeamCard
             }
             if (isset($data['metrics'])) {
                 $details[] = ReviewStats::summary($data['metrics']);
+                $voc = $data;
+                $details[] = ReviewStats::evidenceSummary($data);
             }
             foreach ($data['issues'] ?? [] as $item) {
                 $details[] = $item['pain'].' — 「'.$item['quote'].'」';
@@ -101,8 +104,11 @@ class TeamCard
         if ($task->error) {
             $sections[] = $task->error;
         }
+        if ($hint = ReviewStats::guidance($task, $voc)) {
+            $sections[] = $hint;
+        }
         if ($task->status === 'succeeded') {
-            $sections[] = ($task->batch_no ? '请核对商品资料。' : '请核对引文和商品参数。')."\n服务器产物：storage/app/team/{$task->task_no}/";
+            $sections[] = (empty($voc['issues']) ? '请核对商品资料。' : '请核对引文和商品参数。')."\n服务器产物：storage/app/team/{$task->task_no}/";
         } elseif (in_array($task->status, ['running', 'pending'], true)) {
             $sections[] = "任务状态 {$task->task_no}\n取消任务 {$task->task_no}";
         }
