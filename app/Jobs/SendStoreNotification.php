@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\Agent\Integrations\FeishuClient;
 use App\Agent\Integrations\StoreRegistry;
 use App\Services\AgentNotificationService;
+use App\Services\StoreAlertTiming;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -56,12 +57,40 @@ class SendStoreNotification implements ShouldQueue
 
             return;
         }
-        [$label,$color] = match ($row->kind) {
+        $mentions = [];
+        if ($row->case_id !== null) {
+            $case = DB::table('store_alert_cases')->where(['id' => $row->case_id, 'route_hash' => $row->route_hash, 'assignment_version' => $row->assignment_version])->first();
+            if (! $case || StoreAlertTiming::stage($case) !== $row->kind) {
+                $query->update(['status' => 'skipped', 'last_error' => 'case_changed', 'updated_at' => now()]);
+
+                return;
+            }
+            if ($case->assignee) {
+                $mentions[] = $case->assignee;
+            }
+            if (str_ends_with($row->kind, '_escalated')) {
+                $mentions = array_merge($mentions, (array) ($site['alert_supervisors'] ?? config('services.store.alert_supervisors')));
+            }
+        }
+        [$label,$color] = StoreAlertTiming::LABELS[$row->kind] ?? match ($row->kind) {
+            'business_alert' => ['经营异常预警', 'red'],
             'order' => ['新订单', 'green'],'stock' => ['库存预警', 'orange'],
             'exception' => ['订单异常', 'red'],'daily' => ['经营日报', 'blue'],
         };
+        if (($site['environment'] ?? null) === 'test') {
+            $label = '【验收测试】'.$label;
+        }
         $card = ['header' => ['template' => $color, 'title' => ['tag' => 'plain_text', 'content' => $label.' · '.$row->store_name]],
             'elements' => [['tag' => 'div', 'text' => ['tag' => 'plain_text', 'content' => $row->content]]]];
+        $tags = [];
+        foreach (array_unique($mentions) as $user) {
+            if (is_string($user) && preg_match('/^ou_[a-zA-Z0-9_-]{1,125}$/D', $user)) {
+                $tags[] = '<at id='.$user.'></at>';
+            }
+        }
+        if ($tags) {
+            $card['elements'][] = ['tag' => 'div', 'text' => ['tag' => 'lark_md', 'content' => implode(' ', $tags)]];
+        }
         try {
             $result = $client->sendCard($site['notification_chat_id'], $card, substr($row->dedupe_key, 0, 32));
             $message = $result['data']['message_id'] ?? null;

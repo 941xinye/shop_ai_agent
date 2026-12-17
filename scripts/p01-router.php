@@ -7,7 +7,9 @@ if (PHP_SAPI !== 'cli-server' || ! is_file('db.sqlite') || ! is_file('wordpress/
 }
 
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
-if (! preg_match('~^/wp-json/(wc/v3/products(?:/[0-9]+)?|wp/v2/(posts(?:/[0-9]+)?|users/me))$~D', $path)) {
+$readOrders = $_SERVER['REQUEST_METHOD'] === 'GET' && ! isset($_GET['_method']) && ! isset($_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'])
+    && $path === '/wp-json/wc/v3/orders';
+if (! $readOrders && ! preg_match('~^/wp-json/(wc/v3/products(?:/[0-9]+)?|wp/v2/(posts(?:/[0-9]+)?|users/me))$~D', $path)) {
     http_response_code(404);
     exit;
 }

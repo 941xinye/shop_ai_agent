@@ -28,6 +28,59 @@ $emit = static function (string $topic, int $id) use ($secret, $url) {
     $hook->set_delivery_url($url);
     $hook->deliver($id);
 };
+if (! empty($daily)) {
+    $product = wc_get_product(wc_get_product_id_by_sku('TEST'));
+    if (! $product) {
+        throw new RuntimeException('Missing TEST product');
+    }
+    $days = [];
+    $publish = static function ($topic, $order, $day) use ($emit, &$days) {
+        $emit($topic, $order->get_id());
+        $days[] = $day;
+    };
+    $make = static function ($day) use ($product) {
+        $order = wc_create_order();
+        $order->set_currency('USD');
+        $order->set_date_created(strtotime("2026-12-$day 04:00:00 UTC"));
+        $order->add_product($product, 1, ['subtotal' => '20.00', 'total' => '20.00']);
+        $order->calculate_totals(false);
+        $order->save();
+
+        return $order;
+    };
+    $refund = static function ($order, $amount) {
+        $result = wc_create_refund(['order_id' => $order->get_id(), 'amount' => $amount, 'reason' => $amount === '20.00' ? '物流延迟 13812345678' : '破损', 'refund_payment' => false]);
+        if (is_wp_error($result)) {
+            throw new RuntimeException($result->get_error_message());
+        }
+    };
+    foreach (range(10, 16) as $day) {
+        $order = $make($day);
+        $publish('order.created', $order, $day);
+        $order->payment_complete();
+        $publish('order.updated', $order, $day);
+        if ($day === 15) {
+            $refund($order, '2.10');
+            $publish('order.updated', $order, 15);
+            $refund($order, '3.20');
+            $publish('order.updated', $order, 16);
+        }
+        if ($day === 16) {
+            $refund($order, '20.00');
+            $publish('order.updated', $order, 16);
+        }
+    }
+    $pending = $make(16);
+    $publish('order.created', $pending, 16);
+    $cancel = $make(16);
+    $publish('order.created', $cancel, 16);
+    $cancel->update_status('cancelled');
+    $publish('order.updated', $cancel, 16);
+    $missing = $make(16)->get_id();
+    $productId = $product->get_id();
+    echo json_encode(compact('events', 'days', 'missing', 'productId'), JSON_THROW_ON_ERROR);
+    exit;
+}
 $product = wc_get_product($createWatch('NOTICE-TEST', '50g'));
 $product->set_manage_stock(true);
 $product->set_stock_quantity(3);

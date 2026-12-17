@@ -46,6 +46,11 @@ class StoreWebhookLog extends Model
         $id = $provider === 'shopify' ? ($headers['x-shopify-event-id'] ?? $headers['x-shopify-webhook-id'] ?? '')
             : ($headers['x-wc-webhook-delivery-id'] ?? '');
 
+        // WooCommerce can reuse the same delivery ID for all events of a hook within one second.
+        if ($provider === 'woocommerce' && $id) {
+            $id = [$id, hash('sha256', $rawBody)];
+        }
+
         return hash('sha256', serialize([$store, $provider, rtrim($origin, '/'), $topic, $id ?: hash('sha256', $rawBody)]));
     }
 }

@@ -11,6 +11,7 @@ use App\Agent\SiteClone\SiteCloneAgent;
 use App\Agent\Team\ContentTasks;
 use App\Agent\Team\ListingReview;
 use App\Jobs\FeishuMessageJob;
+use App\Services\StoreAlertCases;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -49,6 +50,9 @@ class FeishuBot
 批次状态 / 取消批次 <批次号> — 查看进度或停止未完成的商品
 任务状态 <任务号> / 取消任务 <任务号>
 任务中心 [状态] [页码] / 任务详情 <任务号>
+未解决异常 [页码] / 异常列表 [待认领|处理中|我的|已处理] [页码]
+异常详情 <编号> / 认领异常 <编号> / 处理异常 <编号> <处理结果>
+转派异常 <编号> @新负责人 / 异常列表 超时 / 异常统计 [7|30]
 文章预览 <任务号> — 复核后由发起人按提示批准，仅创建 WordPress 草稿
 文章状态 <任务号> / 待核对文章 [页码] — 查看本人当前会话中的草稿状态
 核对文章 <任务号> [草稿ID] — 只读核对写入结果，不重复创建
@@ -69,6 +73,7 @@ TEXT;
         private readonly SiteCloneAgent $siteClone,
         private readonly AssistantMenu $menu,
         private readonly ContentTasks $tasks,
+        private readonly StoreAlertCases $cases,
     ) {}
 
     /**
@@ -77,6 +82,14 @@ TEXT;
     public static function sessionId(string $chatId, string $userId): string
     {
         return "feishu_{$chatId}_{$userId}";
+    }
+
+    public function isStoreAlertCommand(array $payload): bool
+    {
+        $message = $payload['event']['message'] ?? null;
+
+        return is_array($message) && ($message['message_type'] ?? '') === 'text'
+            && StoreAlertCases::matches($this->extractText($message));
     }
 
     /**
@@ -154,6 +167,15 @@ TEXT;
         $userId = (string) ($event['sender']['sender_id']['open_id'] ?? 'unknown');
 
         $sessionId = self::sessionId($chatId, $userId);
+
+        $actor = ($event['sender']['sender_type'] ?? 'user') === 'user' ? $userId : '';
+        $target = str_starts_with($text, '转派异常') ? $this->transferTarget($message) : null;
+        $reply = $this->cases->command($text, $chatId, $actor, $messageId, $target);
+        if ($reply !== null) {
+            $this->client->replyText($messageId, $reply);
+
+            return;
+        }
 
         if ($this->tasks->handleText($text, $sessionId, $chatId, $userId, $messageId)) {
             return;
@@ -388,6 +410,23 @@ TEXT;
 
                 return;
         }
+    }
+
+    private function transferTarget(array $message): ?string
+    {
+        $raw = json_decode($message['content'], true)['text'] ?? '';
+        if (! preg_match('/转派异常\s+[Aa]\d+\s+(\S+)\s*$/uD', $raw, $matches)) {
+            return null;
+        }
+        foreach ($message['mentions'] ?? [] as $mention) {
+            if (($mention['key'] ?? null) === $matches[1]) {
+                $target = $mention['id']['open_id'] ?? null;
+
+                return is_string($target) ? $target : null;
+            }
+        }
+
+        return null;
     }
 
     /**

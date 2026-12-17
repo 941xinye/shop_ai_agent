@@ -1,6 +1,7 @@
 <?php
 
 use App\Agent\EnvironmentSetup\EnvironmentCredentialVault;
+use App\Agent\Integrations\StoreRegistry;
 use App\Agent\Team\ArticleReview;
 use App\Agent\Team\ContentDelivery;
 use App\Agent\Team\ContentTasks;
@@ -11,6 +12,9 @@ use App\Jobs\StoreWebhookJob;
 use App\Models\StoreWebhookLog;
 use App\Services\AgentNotificationService;
 use App\Services\QueueAlerts;
+use App\Services\StoreDailyReport;
+use App\Services\StoreOrderEvents;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -81,6 +85,34 @@ Artisan::command('store:notify-recover', function () {
 })->purpose('Recover pending store webhooks and Feishu deliveries');
 Schedule::command('store:notify-recover')->everyMinute()->withoutOverlapping(10);
 
+Artisan::command('store:alert-remind', function (AgentNotificationService $notifications) {
+    $notifications->remindOverdue();
+})->purpose('Queue overdue store alert reminders and escalations');
+Schedule::command('store:alert-remind')->everyFiveMinutes()->withoutOverlapping(10);
+
+Artisan::command('store:report-backfill', function (StoreOrderEvents $events) {
+    $logs = StoreWebhookLog::query()->where('verified', true)->where('processed', true)->whereNotNull('route_hash');
+    foreach ($logs->lazyById(200) as $log) {
+        DB::transaction(fn () => $events->capture($log), 3);
+    }
+})->purpose('Rebuild order metrics from verified processed webhooks without sending notifications');
+
+Artisan::command('store:report-preview {store} {day}', function (StoreRegistry $stores, StoreDailyReport $reports) {
+    $site = $stores->find($this->argument('store'));
+    $day = $this->argument('day');
+    if (! $site || ! ($route = AgentNotificationService::routeHash($site)) || ! CarbonImmutable::canBeCreatedFromFormat($day, 'Y-m-d') || CarbonImmutable::parse($day)->toDateString() !== $day) {
+        $this->error('请检查站点通知配置及日期 YYYY-MM-DD。');
+
+        return 1;
+    }
+    $report = $reports->build($site, $route, $day, true);
+    foreach (array_merge($report['lines'], $report['warnings']) as $line) {
+        $this->line($line);
+    }
+
+    return 0;
+})->purpose('Preview daily metrics and all order differences without sending notifications');
+
 Artisan::command('store:daily', function (AgentNotificationService $notifications) {
     $today = now(config('services.store.report_timezone'))->startOfDay();
     $yesterday = $today->copy()->subDay();
@@ -91,11 +123,16 @@ Artisan::command('store:daily', function (AgentNotificationService $notification
         }
         $days = DB::table('store_notifications')->where('route_hash', $route)->where('kind', '!=', 'daily')
             ->where('report_day', '>=', $today->copy()->subDays(7)->toDateString())
-            ->where('report_day', '<', $yesterday->toDateString())->distinct()->orderBy('report_day')->pluck('report_day');
+            ->where('report_day', '<', $yesterday->toDateString())->select('report_day')
+            ->union(DB::table('store_order_events')->where('route_hash', $route)
+                ->where('report_day', '>=', $today->copy()->subDays(7)->toDateString())
+                ->where('report_day', '<', $yesterday->toDateString())->select('report_day'))
+            ->orderBy('report_day')->pluck('report_day');
         foreach ($days->push($yesterday->toDateString()) as $date) {
             $start = $today->copy()->setDateFrom($date);
-            if (StoreWebhookLog::query()->where('route_hash', $route)->where('processed', false)
-                ->where('received_at', '>=', $start->copy()->utc())->where('received_at', '<', $start->copy()->addDay()->utc())->exists()) {
+            // A late job anywhere in the baseline can change the trend or the alert decision.
+            if (StoreWebhookLog::query()->where('route_hash', $route)->where('verified', true)->where('processed', false)
+                ->where('received_at', '>=', $start->copy()->subDays(7)->utc())->where('received_at', '<', $start->copy()->addDay()->utc())->exists()) {
                 continue;
             }
             $notifications->daily($site, $date);

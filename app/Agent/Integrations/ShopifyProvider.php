@@ -2,6 +2,7 @@
 
 namespace App\Agent\Integrations;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -114,7 +115,7 @@ class ShopifyProvider implements StoreProviderInterface
                 return $cached;
             }
 
-            $response = Http::asForm()
+            $response = Http::asForm()->withoutRedirecting()
                 ->withOptions($this->proxyOptions())
                 ->timeout($this->timeout)
                 ->post("https://{$this->domain}/admin/oauth/access_token", [
@@ -166,7 +167,7 @@ class ShopifyProvider implements StoreProviderInterface
      * @param  array<string, mixed>  $params
      * @return array<string, mixed>
      */
-    private function get(string $endpoint, array $params = []): array
+    private function get(string $endpoint, array $params = [], ?string &$link = null): array
     {
         try {
             $token = $this->resolveAccessToken();
@@ -203,7 +204,39 @@ class ShopifyProvider implements StoreProviderInterface
             return ['error' => "Shopify API 调用失败：HTTP {$response->status()}", 'body' => $response->json()];
         }
 
+        // Associative decoding would turn an invalid orders object into an empty list.
+        if ($endpoint === '/orders.json' && ! is_array($response->object()->orders ?? null)) {
+            return ['error' => 'Shopify 订单列表格式无效'];
+        }
+        $link = $response->header('Link');
+
         return $response->json() ?? [];
+    }
+
+    public function reportOrders(CarbonImmutable $start, CarbonImmutable $end): \Generator
+    {
+        $params = ['created_at_min' => $start->toIso8601String(), 'created_at_max' => $end->subSecond()->toIso8601String(),
+            'status' => 'any', 'limit' => 100, 'fields' => 'id,currency,total_price,line_items'];
+        for ($page = 1; $page <= 50; $page++) {
+            $rows = $this->get('/orders.json', $params, $link)['orders'] ?? null;
+            if (! is_array($rows) || ! array_is_list($rows)) {
+                throw new RuntimeException('Invalid Shopify order page');
+            }
+            yield from $rows;
+            if (! $link || ! preg_match('/\brel\s*=\s*"?next\b/i', $link)) {
+                return;
+            }
+            // Keep requests on the configured store even if Link contains a different host.
+            if (! preg_match('/<([^>]+)>\s*;\s*rel\s*=\s*"?next\b/i', $link, $match)) {
+                throw new RuntimeException('Invalid Shopify page link');
+            }
+            parse_str((string) parse_url($match[1], PHP_URL_QUERY), $query);
+            if (! is_string($query['page_info'] ?? null) || $query['page_info'] === '') {
+                throw new RuntimeException('Missing Shopify cursor');
+            }
+            $params = ['limit' => 100, 'page_info' => $query['page_info'], 'fields' => $params['fields']];
+        }
+        throw new RuntimeException('Order report page limit reached');
     }
 
     /**
@@ -214,7 +247,7 @@ class ShopifyProvider implements StoreProviderInterface
         return Http::withHeaders([
             'X-Shopify-Access-Token' => $token,
             'Accept' => 'application/json',
-        ])->withOptions($this->proxyOptions())->timeout($this->timeout)->get($this->baseUrl().$endpoint, $params);
+        ])->withoutRedirecting()->withOptions($this->proxyOptions())->timeout($this->timeout)->get($this->baseUrl().$endpoint, $params);
     }
 
     public function getProducts(array $filters = []): array

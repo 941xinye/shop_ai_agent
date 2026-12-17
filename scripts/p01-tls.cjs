@@ -2,6 +2,10 @@ const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 
+// Integration tests can run a second, isolated pair of loopback listeners.
+const upstreamPort = Number(process.argv[2] ?? 19942);
+const listenPort = Number(process.argv[3] ?? 19943);
+
 const credentials = {
     key: fs.readFileSync('key.pem'),
     cert: fs.readFileSync('cert.pem'),
@@ -10,7 +14,7 @@ const credentials = {
 https.createServer(credentials, (req, res) => {
     const proxy = http.request({
         host: '127.0.0.1',
-        port: 19942,
+        port: upstreamPort,
         path: req.url,
         method: req.method,
         headers: req.headers,
@@ -23,4 +27,4 @@ https.createServer(credentials, (req, res) => {
         res.end();
     });
     req.pipe(proxy);
-}).listen(19943, '127.0.0.1');
+}).listen(listenPort, '127.0.0.1');

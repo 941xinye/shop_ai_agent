@@ -11,6 +11,9 @@ if ($localSite) {
         'name' => 'p01', 'label' => '本机验收站', 'driver' => 'woocommerce',
         'environment' => 'test', 'currency' => 'USD',
         'url' => 'https://127.0.0.1:19943', 'ca_file' => $localSite.'/cert.pem',
+        'webhook_secret' => env('TEAM_P01_WEBHOOK_SECRET'),
+        'notification_chat_id' => env('TEAM_P01_NOTIFICATION_CHAT_ID'),
+        'notification_until' => env('TEAM_P01_NOTIFICATION_UNTIL'),
         'consumer_key' => env('TEAM_P01_KEY'), 'consumer_secret' => env('TEAM_P01_SECRET'),
         'listing_approvers' => array_values(array_filter([env('TEAM_P01_APPROVER')])),
         'target_market' => 'UK', 'usage_scope_by_sku' => ['TEST' => ['daily wear']],
@@ -99,6 +102,15 @@ return [
         'cache_enabled' => (bool) env('STORE_CACHE_ENABLED', true),
         'low_stock_threshold' => (int) env('STORE_LOW_STOCK_THRESHOLD', 5),
         'report_timezone' => env('STORE_REPORT_TIMEZONE', 'Asia/Shanghai'),
+        'alert_claim_minutes' => (int) env('STORE_ALERT_CLAIM_MINUTES', 60),
+        'alert_work_minutes' => (int) env('STORE_ALERT_WORK_MINUTES', 1440),
+        'alert_supervisors' => array_values(array_filter(array_map('trim', explode(',', (string) env('STORE_ALERT_SUPERVISORS', ''))))),
+        'alert_operators' => array_values(array_filter(array_map('trim', explode(',', (string) env('STORE_ALERT_OPERATORS', ''))))),
+        'alerts' => [
+            'sales_drop_percent' => (int) env('STORE_ALERT_SALES_DROP_PERCENT', 50),
+            'refund_percent' => (int) env('STORE_ALERT_REFUND_PERCENT', 20),
+            'zero_days' => (int) env('STORE_ALERT_ZERO_DAYS', 3),
+        ],
 
         // 出网代理：直连独立站被重置时启用（如 QuickQ 的本地 HTTP 代理）
         'proxy' => env('STORE_HTTP_PROXY') ?: null,

@@ -2,6 +2,7 @@
 
 namespace App\Agent\Integrations;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 
@@ -90,6 +91,44 @@ class WooCommerceProvider implements StoreProviderInterface
         }
 
         return $review || $this->proxy ? $request->withOptions(['proxy' => $this->proxy ?: '']) : $request;
+    }
+
+    public function reportOrders(CarbonImmutable $start, CarbonImmutable $end): \Generator
+    {
+        $params = ['after' => $start->subSecond()->toIso8601String(), 'before' => $end->toIso8601String(),
+            'dates_are_gmt' => 'true', 'orderby' => 'id', 'order' => 'asc', 'per_page' => 100, '_fields' => 'id,currency,total,line_items'];
+        $received = 0;
+        $expected = $pageCount = null;
+        for ($page = 1; $page <= 50; $page++) {
+            $response = $this->request()->withoutRedirecting()->timeout($this->timeout)
+                ->get($this->baseUrl().'/orders', $params + ['page' => $page]);
+            $rows = $response->json();
+            if (! $response->ok() || ! str_starts_with(ltrim($response->body()), '[') || ! is_array($rows) || ! array_is_list($rows)) {
+                throw new \RuntimeException('Invalid WooCommerce order page');
+            }
+            $total = $response->header('X-WP-Total');
+            $pages = $response->header('X-WP-TotalPages');
+            if (($total !== '' && ! ctype_digit($total)) || ($pages !== '' && ! ctype_digit($pages))) {
+                throw new \RuntimeException('Invalid WooCommerce pagination');
+            }
+            $expected ??= $total === '' ? null : (int) $total;
+            $pageCount ??= $pages === '' ? null : (int) $pages;
+            $received += count($rows);
+            if (($expected !== null && (string) $expected !== $total)
+                || ($pageCount !== null && (string) $pageCount !== $pages)
+                || ($pageCount > $page && ! $rows)) {
+                throw new \RuntimeException('Inconsistent WooCommerce pagination');
+            }
+            yield from $rows;
+            if ($pageCount !== null ? $page >= $pageCount : count($rows) < 100) {
+                if ($expected !== null && $received !== $expected) {
+                    throw new \RuntimeException('Incomplete WooCommerce order list');
+                }
+
+                return;
+            }
+        }
+        throw new \RuntimeException('Order report page limit reached');
     }
 
     /**

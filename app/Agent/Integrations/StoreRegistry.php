@@ -144,6 +144,18 @@ class StoreRegistry
         );
     }
 
+    public function reportProvider(array $site): WooCommerceProvider|ShopifyProvider|null
+    {
+        if ($site['driver'] === 'woocommerce' && str_starts_with($site['url'], 'https://') && ! empty($site['consumer_key']) && ! empty($site['consumer_secret'])) {
+            return $this->buildWooCommerce($site);
+        }
+        if ($site['driver'] === 'shopify' && (! empty($site['access_token']) || (! empty($site['client_id']) && ! empty($site['client_secret'])))) {
+            return $this->buildShopify($site);
+        }
+
+        return null;
+    }
+
     public function wooCommerceFor(string $name): ?WooCommerceProvider
     {
         $site = $this->find($name);
