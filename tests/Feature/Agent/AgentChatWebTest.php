@@ -52,6 +52,8 @@ class AgentChatWebTest extends TestCase
         $this->assertStringContainsString('event: token', $content);
         $this->assertStringContainsString('我是客服', $content);
         $this->assertStringContainsString('event: done', $content);
+        $this->app['session']->invalidate();
+        $this->get('/agent/stream?session=web-session&message=hello')->assertNotFound();
     }
 
     public function test_stream_endpoint_returns_json_when_parameters_are_invalid(): void

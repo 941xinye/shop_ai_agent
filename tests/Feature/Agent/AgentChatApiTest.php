@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Agent;
 
+use App\Agent\SessionManager;
 use App\Jobs\AgentChatJob;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -12,6 +13,51 @@ use Tests\TestCase;
 class AgentChatApiTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['agent.api_token_hashes' => [hash('sha256', 'alice'), hash('sha256', 'bob')]]);
+        $this->withToken('alice');
+    }
+
+    public function test_foreign_session_is_rejected_before_any_work(): void
+    {
+        Queue::fake();
+        $this->fakeLlm();
+        $chat = ['message' => 'hello', 'session_id' => 'shared'];
+        $this->postJson('/api/agent/chat', $chat)->assertOk();
+        $this->withToken('bob');
+        $this->getJson('/api/agent/session/shared')->assertNotFound();
+        $this->deleteJson('/api/agent/session/shared')->assertNotFound();
+        $this->postJson('/api/agent/chat', $chat)->assertNotFound();
+        $this->postJson('/api/agent/chat', $chat + ['async' => true])->assertNotFound();
+        Queue::assertNothingPushed();
+        $this->withToken('alice')->getJson('/api/agent/session/shared')->assertJsonPath('messages.1.content', 'hello');
+    }
+
+    public function test_async_reserves_owner_before_worker_runs(): void
+    {
+        Queue::fake();
+        $chat = ['message' => 'hello', 'session_id' => 'pending', 'async' => true];
+        $this->withToken('unknown')->postJson('/api/agent/chat', $chat)->assertUnauthorized();
+        $this->withToken('alice')->postJson('/api/agent/chat', $chat)->assertAccepted();
+        $this->withToken('bob')->postJson('/api/agent/chat', $chat)->assertNotFound();
+        $this->get('/agent/stream?session=pending&message=hi')->assertNotFound();
+        Queue::assertPushed(AgentChatJob::class, 1);
+    }
+
+    public function test_unconfigured_clients_and_legacy_history_are_not_trusted(): void
+    {
+        $sessions = app(SessionManager::class);
+        $sessions->append('demo', ['role' => 'user', 'content' => 'old']);
+        $this->getJson('/api/agent/session/demo')->assertNotFound();
+        $this->deleteJson('/api/agent/session/demo')->assertNotFound();
+        $this->assertSame('old', $sessions->getMessages('demo')[0]['content']);
+        config(['agent.api_token_hashes' => []]);
+        $this->getJson('/api/agent/session/demo')->assertUnauthorized();
+        $this->withoutToken()->getJson('/api/agent/session/demo')->assertUnauthorized();
+    }
 
     public function test_chat_returns_answer_and_persists_history(): void
     {
@@ -53,7 +99,7 @@ class AgentChatApiTest extends TestCase
 
         Queue::assertPushed(
             AgentChatJob::class,
-            fn (AgentChatJob $job): bool => $job->sessionId === 'api-async' && $job->input === '你好',
+            fn (AgentChatJob $job): bool => $job->sessionId === 'http:'.hash('sha256', 'api-async') && $job->input === '你好',
         );
     }
 
@@ -62,6 +108,22 @@ class AgentChatApiTest extends TestCase
         $this->postJson('/api/agent/chat', [])
             ->assertStatus(422)
             ->assertJsonValidationErrors('message');
+    }
+
+    public function test_authentication_precedes_payload_validation(): void
+    {
+        $this->withoutToken()->postJson('/api/agent/chat', [])->assertUnauthorized();
+    }
+
+    public function test_unreachable_aliases_cannot_be_queued(): void
+    {
+        Queue::fake();
+        foreach (['a/b', '.', '..', 'a\\b'] as $alias) {
+            $this->postJson('/api/agent/chat', ['session_id' => $alias, 'message' => 'hello', 'async' => true])
+                ->assertJsonValidationErrors('session_id');
+        }
+        Queue::assertNothingPushed();
+        $this->assertDatabaseCount('agent_sessions', 0);
     }
 
     public function test_show_returns_not_found_for_unknown_session(): void

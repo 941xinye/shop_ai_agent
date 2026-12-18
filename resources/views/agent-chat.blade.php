@@ -231,7 +231,7 @@
     const sessionLabel = document.getElementById('session-id');
     const newSessionButton = document.getElementById('new-session');
 
-    const storageKey = 'agent_session_id';
+    const storageKey = 'agent_session_{{ hash("sha256", session()->getId()) }}';
 
     const AGENT_LABELS = {
         customer_service: '售后客服',

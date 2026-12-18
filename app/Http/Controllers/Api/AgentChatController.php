@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Agent\ServiceDesk;
 use App\Agent\SessionManager;
+use App\Http\ChatSessionAccess;
 use App\Http\Controllers\Controller;
 use App\Jobs\AgentChatJob;
 use Illuminate\Http\JsonResponse;
@@ -19,6 +20,8 @@ use Illuminate\Support\Str;
  */
 class AgentChatController extends Controller
 {
+    public function __construct(private ChatSessionAccess $access) {}
+
     /**
      * 发送消息。
      *
@@ -33,18 +36,19 @@ class AgentChatController extends Controller
     {
         $data = $request->validate([
             'message' => ['required', 'string', 'max:2000'],
-            'session_id' => ['nullable', 'string', 'max:64'],
+            'session_id' => ['nullable', 'string', 'max:64', 'not_in:.,..', 'not_regex:~[/\\\\\x00-\x1F\x7F]~'],
             'async' => ['sometimes', 'boolean'],
         ]);
 
-        $sessionId = $data['session_id'] ?? (string) Str::uuid();
+        $alias = $data['session_id'] ?? (string) Str::uuid();
+        $sessionId = $this->access->api($request, $alias, true);
 
         if ($request->boolean('async')) {
             // 异步模式：投递队列任务后立即返回，由 worker 异步执行并写入会话
             AgentChatJob::dispatch($sessionId, $data['message']);
 
             return response()->json([
-                'session_id' => $sessionId,
+                'session_id' => $alias,
                 'status' => 'queued',
             ], 202);
         }
@@ -52,7 +56,7 @@ class AgentChatController extends Controller
         $result = $desk->handle($sessionId, $data['message']);
 
         return response()->json([
-            'session_id' => $sessionId,
+            'session_id' => $alias,
             'status' => 'completed',
             'agent' => $result['agent'],
             'sentiment' => $result['sentiment'],
@@ -64,13 +68,9 @@ class AgentChatController extends Controller
     /**
      * 获取历史消息（异步模式下也用它轮询结果）。
      */
-    public function show(string $session, SessionManager $sessions): JsonResponse
+    public function show(string $session, Request $request, SessionManager $sessions): JsonResponse
     {
-        $messages = $sessions->getMessages($session);
-
-        if ($messages === [] && ! $sessions->exists($session)) {
-            return response()->json(['message' => '会话不存在。'], 404);
-        }
+        $messages = $sessions->getMessages($this->access->api($request, $session));
 
         return response()->json([
             'session_id' => $session,
@@ -81,9 +81,9 @@ class AgentChatController extends Controller
     /**
      * 清空会话历史与用户画像。
      */
-    public function destroy(string $session, ServiceDesk $desk): Response
+    public function destroy(string $session, Request $request, ServiceDesk $desk): Response
     {
-        $desk->reset($session);
+        $desk->reset($this->access->api($request, $session));
 
         return response()->noContent();
     }

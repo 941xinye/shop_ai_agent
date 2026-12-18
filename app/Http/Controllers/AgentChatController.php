@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Agent\ServiceDesk;
+use App\Http\ChatSessionAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -38,7 +39,7 @@ class AgentChatController extends Controller
      *   done    {answer, agent, sentiment, handoff} 最终回答
      *   error   {message}                       异常信息
      */
-    public function stream(Request $request, ServiceDesk $desk): StreamedResponse|JsonResponse
+    public function stream(Request $request, ServiceDesk $desk, ChatSessionAccess $access): StreamedResponse|JsonResponse
     {
         // EventSource 无法处理重定向，参数校验失败时直接返回 JSON 422
         $validator = Validator::make($request->query(), [
@@ -51,8 +52,9 @@ class AgentChatController extends Controller
         }
 
         $validated = $validator->validated();
+        $sessionId = $access->web($request, $validated['session']);
 
-        return response()->stream(function () use ($desk, $validated): void {
+        return response()->stream(function () use ($desk, $validated, $sessionId): void {
             $emit = function (string $event, array $data): void {
                 echo "event: {$event}\n";
                 echo 'data: '.json_encode($data, JSON_UNESCAPED_UNICODE)."\n\n";
@@ -68,7 +70,7 @@ class AgentChatController extends Controller
                 $emit('start', ['session' => $validated['session']]);
 
                 $result = $desk->handle(
-                    $validated['session'],
+                    $sessionId,
                     $validated['message'],
                     fn (string $chunk) => $emit('token', ['content' => $chunk]),
                     fn (string $name, string $arguments, array $result) => $emit('tool', [

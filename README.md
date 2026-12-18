@@ -67,10 +67,16 @@ php artisan serve
 php artisan queue:work
 ```
 
+**会话访问配置**
+
+部署时先运行 `php artisan migrate`。为每个客户端单独生成 32 字节随机令牌，例如 `php -r "echo bin2hex(random_bytes(32));"`，将令牌文本的 SHA-256 小写十六进制摘要填入服务端 `AGENT_API_TOKEN_HASHES`，多个摘要用逗号分隔。客户端通过 HTTPS 使用原始令牌，仅在本机调试时使用下方 HTTP 地址。示例假设客户端已将令牌放入 `AGENT_API_TOKEN` 环境变量。不要将原始令牌提交到仓库。
+
+缺少有效令牌返回 401，未配置时默认关闭 REST 对话访问。会话别名最长 64 个字符，不支持斜杠、反斜杠、控制字符或单独的 `.` 和 `..`。每个会话别名由首次发送者占用，建议省略 `session_id` 让服务端生成 UUID。其他令牌无法继续、读取或重置该会话，返回 404。清空历史保留归属。更换令牌或 APP_KEY 后需新建会话。旧版未绑定的历史保留在数据库中，不开放认领。Web 观察面板使用浏览器会话隔离，过期后重新加载页面开始新对话。公开部署前仍需为面板配置登录或网关鉴权。
+
 **同步对话**（直接返回回答）：
 
 ```bash
-curl -X POST http://localhost:8000/api/agent/chat \
+curl -X POST -H "Authorization: Bearer $AGENT_API_TOKEN" http://localhost:8000/api/agent/chat \
   -H "Content-Type: application/json" \
   -d '{"message":"A1001 到哪了？","session_id":"demo"}'
 ```
@@ -84,7 +90,7 @@ curl -X POST http://localhost:8000/api/agent/chat \
 **异步对话**（立即返回 202，由队列执行，前端轮询历史接口）：
 
 ```bash
-curl -X POST http://localhost:8000/api/agent/chat \
+curl -X POST -H "Authorization: Bearer $AGENT_API_TOKEN" http://localhost:8000/api/agent/chat \
   -H "Content-Type: application/json" \
   -d '{"message":"A1001 到哪了？","session_id":"demo","async":true}'
 ```
@@ -98,13 +104,13 @@ curl -X POST http://localhost:8000/api/agent/chat \
 **获取历史 / 轮询结果**：
 
 ```bash
-curl http://localhost:8000/api/agent/session/demo
+curl -H "Authorization: Bearer $AGENT_API_TOKEN" http://localhost:8000/api/agent/session/demo
 ```
 
 **清除会话**：
 
 ```bash
-curl -X DELETE http://localhost:8000/api/agent/session/demo
+curl -X DELETE -H "Authorization: Bearer $AGENT_API_TOKEN" http://localhost:8000/api/agent/session/demo
 ```
 
 监控数据：

@@ -1,6 +1,8 @@
 <?php
 
 return [
+    'api_token_hashes' => array_filter(array_map('trim', explode(',', (string) env('AGENT_API_TOKEN_HASHES', '')))),
+
     // OpenAI 兼容接口地址；Qwen / 豆包换成各自的兼容地址即可
     'base_url' => env('LLM_BASE_URL', 'https://api.deepseek.com/v1'),
     'api_key' => env('LLM_API_KEY'),
