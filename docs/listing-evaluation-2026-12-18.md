@@ -49,6 +49,19 @@
 
 本机 `storage/app/private/` 保留三次输出，文件名依次为 `listings-20261218-050225.jsonl`、`listings-20261218-050356.jsonl`、`listings-20261218-050458.jsonl`。双版本顺序逐件随机，见 `blind-review-1218.md`。仅按英文 compare、check、preference(s) 的整词匹配评估通用话术，隐藏版本后执行规则，再与 `blind-key-1218.csv` 核对，10 组均为修订稿命中更少。此项是针对已知问题的自动检查，不代表真人偏好、事实准确率或首稿采纳率。
 
+## 运营评分
+
+使用已有 JSONL 离线评分，不调用模型或店铺。下列样本的同名 CSV 已生成，重复生成会拒绝覆盖。对应的本机 Markdown 包含商品原名、公开属性、待核对项及文案。
+
+```powershell
+php artisan team:listing-score listings-20261218-050458.jsonl --template
+php artisan team:listing-score listings-20261218-050458.jsonl
+```
+
+第一条命令在 `storage/app/private` 生成同名 CSV。按商品 ID 填写 `decision`（原样采纳 accept、修改 edit、弃用 reject）、`factual_error`（事实错误）、`missing_point`（关键卖点遗漏）及 `minutes`（编辑分钟数）。两个标记用 1 表示有、0 表示无。原样采纳要求事实错误和编辑时间为零。保留表头和全部行，再执行第二条命令。缺评、重复或未知 ID 会阻止汇总。
+
+采纳率分母包括生成失败的样本。事实错误和卖点遗漏按涉及的商品件数计，平均编辑分钟数以全部已评草稿为分母。此表用于单版本评估，不能替代双版本盲评。未填写前没有真人采纳率。
+
 ## 复跑与验收
 
 ```powershell
