@@ -3,6 +3,7 @@
 namespace Tests\Feature\Agent;
 
 use App\Agent\SiteClone\DesignTokenExtractor;
+use App\Agent\SiteClone\ProductExtractor;
 use App\Agent\SiteClone\SafeUrlFetcher;
 use App\Agent\SiteClone\SiteCloneAgent;
 use App\Agent\SiteClone\SiteCloneCardBuilder;
@@ -33,6 +34,8 @@ class SiteCloneJobsTest extends TestCase
     private array $pages = [];
 
     private ?Process $source = null;
+
+    private array $requested = [];
 
     protected function tearDown(): void
     {
@@ -68,6 +71,7 @@ class SiteCloneJobsTest extends TestCase
             resolver: static fn (string $host): array => ['93.184.216.34'],
             transport: function (array $request): array {
                 $url = (string) $request['url'];
+                $this->requested[] = $url;
 
                 if ($this->source) {
                     $response = (new Client)->get('http://127.0.0.1:19875/'.hash('sha256', $url), [
@@ -165,8 +169,108 @@ class SiteCloneJobsTest extends TestCase
         $zip->close();
     }
 
+    public function test_woocommerce_options_preserve_combinations_and_reject_incomplete_prices(): void
+    {
+        $extractor = app(ProductExtractor::class);
+        $url = 'https://source.example.com/product/shirt/';
+        $row = [
+            'attributes' => ['attribute_pa_color' => 'blue', 'attribute_size' => 'XL'],
+            'display_regular_price' => 35, 'display_price' => 25, 'is_in_stock' => true,
+            'image' => ['full_src' => '/blue.png'], 'sku' => 'BLUE-XL',
+        ];
+        $html = static fn (array $rows) => '<h1>Shirt</h1><form data-product_variations="'.htmlspecialchars(json_encode($rows), ENT_QUOTES).'"></form>';
+        $product = $extractor->extract($html([$row]), $url);
+        $this->assertSame(['color' => ['blue'], 'size' => ['XL']], $product['attributes']);
+        $this->assertSame('25', $product['variants'][0]['sale_price']);
+        $this->assertSame('https://source.example.com/blue.png', $product['variants'][0]['images'][0]);
+        $this->assertNull($extractor->extract($html([$row, $row]), $url));
+        $this->assertNull($extractor->extract($html([['display_price' => 'ask'] + $row]), $url));
+        $this->assertNull($extractor->extract($html([['attributes' => ['attribute_pa_color' => '']] + $row]), $url));
+        $this->assertNull($extractor->extract('<h1>No price</h1>', $url));
+    }
+
+    public function test_source_catalog_replaces_samples_and_imports_as_drafts(): void
+    {
+        $base = 'https://source.example.com/';
+        $this->pages[$base.'product/widget/']['body'] = <<<'HTML'
+            <html><body><script type="application/ld+json">
+            {"@graph":[{"@type":"ProductGroup","name":"Cup","sku":"CUP","category":"Kitchen",
+              "description":"Ceramic cup","image":["/red.png","/blue.png"],"hasVariant":[
+              {"sku":"CUP-R","color":"Red","image":"/red.png","offers":{"price":"19.50","priceCurrency":"USD","inventoryLevel":{"value":4}}},
+              {"sku":"CUP-B","color":"Blue","offers":{"price":20,"priceCurrency":"USD","availability":"https://schema.org/OutOfStock"}}]}]}
+            </script><h1>Cup</h1></body></html>
+            HTML;
+        $this->pages[$base.'product/bag/'] = $this->pages[$base.'product/widget/'];
+        $this->pages[$base.'product/bag/']['body'] = <<<'HTML'
+            <html><body><script type="application/ld+json">
+            {"@type":"Product","name":"Bag","sku":"BAG","description":"Canvas [unsafe]","image":"/blue.png",
+              "offers":{"priceCurrency":"USD","price":12,"priceSpecification":[{"price":16,"priceType":"https://schema.org/StrikethroughPrice"}]}}
+            </script><h1>Bag</h1></body></html>
+            HTML;
+        foreach (['red', 'blue'] as $color) {
+            $this->pages[$base.$color.'.png'] = ['status' => 200, 'headers' => ['content-type' => 'image/png'],
+                'body' => base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=')];
+        }
+        $crawler = app(SiteCloneCrawler::class);
+        $this->pages[$base.'shop/']['body'] .= '<a href="/product/bag/">Bag</a>';
+        $plan = array_values(array_filter($crawler->preflight($base)['plan'], static fn ($item) => $item['type'] === 'product'));
+        $this->assertTrue($plan[0]['migrate_product']);
+        $this->assertSame($base.'product/bag/', $plan[1]['url']);
+        $dir = Storage::disk('local')->path('catalog-work');
+        $crawl = $crawler->crawl($plan, $dir, $base);
+        $this->assertCount(2, $crawl['images']);
+        $package = app(WordPressPackageBuilder::class)->build($this->makeRun('packaging'), $dir, $crawl, (new DesignTokenExtractor)->extract([]), $plan);
+        $this->assertSame(2, $package['content']['source_products']);
+        $this->assertSame(2, $package['content']['variants']);
+        $this->assertSame(['USD'], $package['report']['currencies']);
+        $xml = file_get_contents(dirname($package['theme']['zip'], 2).'/content.xml');
+        $this->assertSame(2, substr_count($xml, '<wp:status><![CDATA[draft]]>'));
+        $this->assertStringNotContainsString('sample-product', $xml);
+        $this->assertStringContainsString('Ceramic cup', $xml);
+        $this->assertStringNotContainsString('[unsafe]', $xml);
+        if ($archives = getenv('SITE_CLONE_WP_ARCHIVES')) {
+            $root = sys_get_temp_dir().'/clone-catalog-'.Str::uuid();
+            try {
+                $this->verifyWordPress($root, $archives, file_get_contents($package['theme']['zip']), $xml, true);
+            } finally {
+                (new Filesystem)->deleteDirectory($root);
+            }
+        }
+    }
+
+    public function test_browser_renders_bundle_and_api_without_direct_network_access(): void
+    {
+        $base = 'https://source.example.com/';
+        $this->pages[$base]['body'] = '<body>Loading...<script src="/bundle.js"></script></body>';
+        $this->pages[$base.'robots.txt'] = ['status' => 200, 'headers' => ['content-type' => 'text/plain'], 'body' => "User-agent: *\nDisallow: /private"];
+        $this->pages[$base.'redirect'] = ['status' => 302, 'headers' => ['location' => 'https://other.example.com/data'], 'body' => ''];
+        $this->pages[$base.'bundle.js'] = ['status' => 200, 'headers' => ['content-type' => 'application/javascript'], 'body' => <<<'JS'
+            fetch('/private');
+            fetch('/redirect');
+            fetch('/write', {method:'POST'});
+            fetch('https://other.example.com/data');
+            fetch('/data').then(r => r.json()).then(data => {
+                document.title = data.title;
+                document.body.innerHTML = '<a href="/product/cup/">Cup</a>';
+            });
+            JS];
+        $this->pages[$base.'data'] = ['status' => 200, 'headers' => ['content-type' => 'application/json'], 'body' => '{"title":"Dynamic Store"}'];
+        $crawler = app(SiteCloneCrawler::class);
+        $plan = $crawler->preflight($base);
+        $this->assertSame('Dynamic Store', $plan['home']['title']);
+        $this->assertContains($base.'product/cup/', array_column($plan['plan'], 'url'));
+        $dir = Storage::disk('local')->path('render');
+        $result = $crawler->crawl([['url' => $base, 'type' => 'home']], $dir, $base);
+        $this->assertStringContainsString('Cup', file_get_contents($dir.'/'.$result['pages'][0]['file']));
+        $this->assertNotContains($base.'private', $this->requested);
+        $this->assertContains($base.'redirect', $this->requested);
+        $this->assertNotContains($base.'write', $this->requested);
+        $this->assertNotContains('https://other.example.com/data', $this->requested);
+    }
+
     public function test_dynamic_home_explains_why_the_plan_cannot_be_generated(): void
     {
+        config(['site_clone.browser.mode' => 'off']);
         $run = $this->makeRun('preflighting');
         $this->pages[$run->source_url]['body'] = '<html><head><title>Store</title></head><body><div id="app">加载中...</div><noscript>Enable scripts</noscript><script src="/bundle.js"></script></body></html>';
         app()->call([new PreflightSiteCloneJob($run->uuid), 'handle']);

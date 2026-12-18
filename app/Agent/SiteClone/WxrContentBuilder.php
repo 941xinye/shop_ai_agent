@@ -3,7 +3,7 @@
 namespace App\Agent\SiteClone;
 
 /**
- * 生成 WordPress WXR 1.2 内容包：内容页、商品分类、可选示例商品。
+ * 生成 WordPress WXR 1.2 内容包：内容页、商品分类、源站商品草稿或示例商品。
  *
  * 不导入订单、用户、评论、优惠券与附件。
  */
@@ -28,7 +28,7 @@ class WxrContentBuilder
         $xml .= "<channel>\n";
         $xml .= '  <title>'.self::escape('Shop Agent Clone Content')."</title>\n";
         $xml .= '  <link>'.self::escape($siteUrl)."</link>\n";
-        $xml .= '  <description>'.self::escape('一键仿站生成的内容包：仅内容页、商品分类与示例商品。')."</description>\n";
+        $xml .= '  <description>'.self::escape('一键仿站生成的内容包：内容页、商品分类与商品。')."</description>\n";
         $xml .= '  <pubDate>'.$rfc."</pubDate>\n";
         $xml .= "  <language>zh-CN</language>\n";
         $xml .= "  <wp:wxr_version>1.2</wp:wxr_version>\n";
@@ -119,7 +119,8 @@ class WxrContentBuilder
                 date: $date,
                 link: $siteUrl.'product/'.$slug.'/',
                 categories: $categories,
-                meta: $meta,
+                meta: isset($product['catalog_key']) ? ['_sa_catalog_key' => $product['catalog_key']] : $meta,
+                draft: isset($product['catalog_key']),
             );
         }
 
@@ -143,6 +144,7 @@ class WxrContentBuilder
         string $link,
         array $categories,
         array $meta,
+        bool $draft = false,
     ): string {
         $xml = "  <item>\n";
         $xml .= '    <title>'.self::cdata($title)."</title>\n";
@@ -159,7 +161,7 @@ class WxrContentBuilder
         $xml .= "    <wp:comment_status><![CDATA[closed]]></wp:comment_status>\n";
         $xml .= "    <wp:ping_status><![CDATA[closed]]></wp:ping_status>\n";
         $xml .= '    <wp:post_name>'.self::cdata($slug)."</wp:post_name>\n";
-        $xml .= "    <wp:status><![CDATA[publish]]></wp:status>\n";
+        $xml .= '    <wp:status>'.self::cdata($draft ? 'draft' : 'publish')."</wp:status>\n";
         $xml .= "    <wp:post_parent>0</wp:post_parent>\n";
         $xml .= "    <wp:menu_order>0</wp:menu_order>\n";
         $xml .= '    <wp:post_type>'.self::cdata($type)."</wp:post_type>\n";

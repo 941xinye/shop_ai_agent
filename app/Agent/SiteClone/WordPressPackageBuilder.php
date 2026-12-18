@@ -46,6 +46,13 @@ class WordPressPackageBuilder
         $parameters = (array) ($run->parameters ?? []);
         $crawl['work_dir'] = $workDir;
         $content = $this->content($crawl, $plan, $parameters);
+        $crawl['warnings'] = array_merge($crawl['warnings'] ?? [], $content['warnings']);
+        $layout = [];
+        try {
+            $layout = (new StorefrontLayout)->measure($crawl, $workDir);
+        } catch (Throwable $e) {
+            $crawl['warnings'][] = '浏览器布局测量失败，已使用默认主题布局。请检查 Chrome 和 Playwright。';
+        }
         $categoryBanners = $this->categoryBanners($content['categories'], (array) ($crawl['images'] ?? []), $workDir);
 
         $theme = $this->themes->build($tokens, [
@@ -56,6 +63,9 @@ class WordPressPackageBuilder
             'name' => (string) config('site_clone.theme.name', 'Shop Agent Clone'),
             'tokens_css' => (new DesignTokenExtractor)->cssVariables($tokens),
             'category_banners' => $categoryBanners,
+            'layout' => $layout,
+            'destinations' => $content['destinations'],
+            'products' => $content['products'],
         ], $themeOutput);
 
         $siteUrl = (string) ($run->source_url ?? ($crawl['pages'][0]['url'] ?? 'https://example.com'));
@@ -89,6 +99,8 @@ class WordPressPackageBuilder
                 'pages' => count($content['pages']),
                 'categories' => count($content['categories']),
                 'products' => count($content['products']),
+                'source_products' => $content['source_products'],
+                'variants' => $content['variants'],
             ],
         ];
     }
@@ -102,11 +114,15 @@ class WordPressPackageBuilder
     private function content(array $crawl, array $plan, array $parameters): array
     {
         $pages = [];
+        $destinations = [];
         $categories = [];
         $seenSlugs = [];
 
         foreach ((array) ($crawl['pages'] ?? []) as $page) {
             $type = (string) ($page['type'] ?? '');
+            if (in_array($type, ['home', 'shop', 'cart', 'account', 'checkout'], true)) {
+                $destinations[rtrim($page['url'], '/')] = ['type' => $type];
+            }
 
             if ($type !== 'content') {
                 continue;
@@ -126,11 +142,13 @@ class WordPressPackageBuilder
             }
 
             $seenSlugs[$slug] = true;
+            $destinations[rtrim($page['url'], '/')] = ['type' => 'content', 'slug' => $slug];
             $body = $this->extractMainContent($html);
             $pages[] = [
                 'title' => $title !== '' ? $title : '页面',
                 'slug' => $slug,
-                'content' => $this->sanitizer->html($body),
+                // WordPress runs registered shortcodes when rendering imported pages.
+                'content' => str_replace(['[', ']'], ['&#91;', '&#93;'], $this->sanitizer->html($body)),
                 'excerpt' => mb_substr($this->sanitizer->text($body), 0, 160),
             ];
 
@@ -157,6 +175,7 @@ class WordPressPackageBuilder
             }
 
             $seenSlugs[$slug] = true;
+            $destinations[rtrim($page['url'], '/')] = ['type' => 'category', 'slug' => $slug];
             $html = $this->readPage((string) ($page['file'] ?? ''), (string) ($crawl['work_dir'] ?? ''));
             $categories[] = [
                 'name' => $name,
@@ -166,20 +185,56 @@ class WordPressPackageBuilder
             ];
         }
 
-        if ($categories === []) {
+        $products = [];
+        $warnings = [];
+        $skus = [];
+        $variants = 0;
+        $downloaded = array_column($crawl['images'] ?? [], 'file', 'url');
+        foreach ($crawl['pages'] ?? [] as $page) {
+            if (empty($page['product_file']) || $page['product_file'] !== $page['file'].'.json') {
+                continue;
+            }
+            $product = json_decode($this->readPage($page['product_file'], $crawl['work_dir']), true, 32, JSON_THROW_ON_ERROR);
+            $entries = [$product, ...$product['variants']];
+            $keys = array_map('mb_strtolower', array_filter(array_column($entries, 'sku'), static fn ($sku) => $sku !== ''));
+            if (isset($products[$product['slug']]) || array_intersect($keys, $skus) || count($keys) !== count(array_unique($keys))) {
+                $warnings[] = '商品或 SKU 重复，已跳过：'.$product['name'];
+
+                continue;
+            }
+            $skus = array_merge($skus, $keys);
+            $name = $product['category_name'];
+            if ($name !== '') {
+                $index = array_search($name, array_column($categories, 'name'), true);
+                if ($index === false) {
+                    $index = count($categories);
+                    $categories[] = ['name' => $name, 'slug' => 'category-'.substr(sha1($name), 0, 12), 'description' => '', 'parent' => ''];
+                }
+                $product['category'] = $categories[$index]['slug'];
+            }
+            $missing = array_diff(array_merge(...array_column($entries, 'images')), array_keys($downloaded));
+            if ($missing || ! $product['images']) {
+                $warnings[] = '部分商品图片不可用：'.$product['name'];
+            }
+            $product['catalog_key'] = hash('sha256', json_encode($product, JSON_THROW_ON_ERROR));
+            $products[$product['slug']] = $product;
+            $variants += count($product['variants']);
+        }
+        $products = array_values($products);
+        $sourceProducts = count($products);
+        if (! $products && $categories === []) {
             $categories = [
                 ['name' => '新品', 'slug' => 'new-arrivals', 'description' => '最新上架商品。', 'parent' => ''],
                 ['name' => '热销', 'slug' => 'best-sellers', 'description' => '热销商品。', 'parent' => ''],
             ];
         }
 
-        $products = [];
-
-        if (($parameters['include_sample_products'] ?? true) !== false) {
+        if (! $products && ($parameters['include_sample_products'] ?? true) !== false) {
             $products = $this->sampleProducts($categories);
         }
 
-        return ['pages' => $pages, 'categories' => $categories, 'products' => $products, 'plan' => $plan];
+        return ['pages' => $pages, 'categories' => $categories, 'products' => $products, 'plan' => $plan, 'destinations' => $destinations,
+            'source_products' => $sourceProducts, 'variants' => $variants, 'warnings' => $warnings];
     }
 
     /**
@@ -348,6 +403,10 @@ class WordPressPackageBuilder
                 'WooCommerce 大版本升级后需按模板版本注释复核。',
             ],
             'mobile_review_required' => true,
+            'layout_regions' => $theme['layout_regions'],
+            'source_products' => $content['source_products'],
+            'variants' => $content['variants'],
+            'currencies' => array_values(array_unique(array_column($content['products'], 'currency'))),
             'mobile_note' => '首版移动端断点与布局为推断结果，需在真实设备或浏览器中人工复核。',
             'content_summary' => [
                 'pages' => count((array) $content['pages']),
@@ -390,7 +449,7 @@ class WordPressPackageBuilder
             '5. 确认 WooCommerce 的 Shop、Cart、Checkout、My Account 页面已绑定；这些页面必须保留 WooCommerce 短代码或区块，不能替换为静态 HTML。',
             '6. WooCommerce → 设置：配置支付方式、配送区域、税率与条款页面；结账条款勾选由 WooCommerce 原生输出。',
             '7. 外观 → 小工具：把价格筛选、属性筛选等拖入「Shop 筛选栏」。',
-            '8. 按需替换示例商品与主题 assets/images 中的示例图片。',
+            $content['source_products'] ? '8. 请保持本包主题启用，导入器会建立商品草稿、变体及媒体。发布前核对币种、价格、SKU、库存与图片。不会换算币种，未知库存按缺货处理。' : '8. 按需替换示例商品和图片。',
             '',
             '兼容说明：',
             '- 主题只覆盖 archive-product、content-product、content-single-product 三个 WooCommerce 模板；',
@@ -401,7 +460,7 @@ class WordPressPackageBuilder
             '内容包：',
             '- 内容页：'.count((array) $content['pages']).' 个',
             '- 商品分类：'.count((array) $content['categories']).' 个',
-            '- 示例商品：'.count((array) $content['products']).' 个（可在导入前删除 content.xml 中的 product 项）',
+            $content['source_products'] ? '- 源站商品草稿：'.$content['source_products'].' 个，变体 '.$content['variants'].' 个。' : '- 示例商品：'.count($content['products']).' 个',
             '',
             '风险提示：',
             '- 视觉令牌为启发式提取，推断项：'.(empty($tokens['inferred']) ? '无' : implode('、', (array) $tokens['inferred'])),

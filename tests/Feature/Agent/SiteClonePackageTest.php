@@ -91,6 +91,19 @@ class SiteClonePackageTest extends TestCase
         $this->assertSame(2, count($manifest['assets']));
 
         $report = $package['report'];
+        $this->assertSame(['header', 'hero', 'grid', 'footer'], $report['layout_regions'][1440]);
+        $dir = $package['theme']['directory'];
+        $css = file_get_contents($dir.'/assets/css/responsive.css');
+        foreach ([5, 3, 1] as $columns) {
+            $this->assertStringContainsString("repeat($columns,minmax(0,1fr))", $css);
+        }
+        $this->assertStringContainsString('gap:22px 13px', $css);
+        $this->assertStringContainsString('border-radius:17px', $css);
+        $this->assertStringContainsString("background-image:url('../images/", $css);
+        $storefront = json_decode(file_get_contents($dir.'/inc/storefront.json'), true);
+        $this->assertSame('春日精选', $storefront['title']);
+        $this->assertSame(['about'], array_column($storefront['header'], 'slug'));
+        $this->assertSame('tools', $storefront['footer'][0]['slug']);
         $this->assertCount(3, $report['template_overrides']);
         $this->assertTrue($report['mobile_review_required']);
         $this->assertContains('layout.container_width', $report['tokens_inferred']);
@@ -181,14 +194,32 @@ h1 { font-size: 40px; font-weight: 700; }
 .button { background-color: #334455; border-radius: 10px; padding: 12px 24px; }
 .product { border: 1px solid #dddddd; padding: 18px; }
 .price ins { color: #cc0000; }
-@media (max-width: 620px) { .products { grid-template-columns: 1fr; } }
 @media (max-width: 1000px) { .products { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 620px) { .products { grid-template-columns: 1fr; } }
 CSS;
     }
 
     private function writeFixtures(): void
     {
-        file_put_contents($this->work.'/pages/01-home.html', '<html><body class="home woocommerce"><a href="/about/">About</a></body></html>');
+        file_put_contents($this->work.'/pages/01-home.html', <<<'HTML'
+            <!doctype html><html><head>
+            <link rel="stylesheet" href="/assets/app.css">
+            <style>
+            header,footer { background:#153b37; color:white } a {color:inherit}
+            nav { display:flex; justify-content:center; gap:18px }
+            .hero { background:#e2efdf; text-align:center; min-height:330px }
+            .products { display:grid; gap:22px 13px }
+            @media(min-width:1001px) { .products { grid-template-columns:repeat(5,1fr) } }
+            @media(min-width:621px) and (max-width:1000px) { .products { grid-template-columns:repeat(3,1fr) } }
+            .product {border-radius:17px}
+            </style></head><body>
+            <header><nav><a href="/about/">关于我们</a><a href="https://external.example/">External</a></nav></header>
+            <section class="hero"><h1>春日精选</h1><p>发现本季新品</p><img src="/hero.jpg"></section>
+            <div class="products"><article class="product">Cup</article></div>
+            <footer><a href="/product-category/tools/">工具</a></footer>
+            <script>document.body.innerHTML = ''</script>
+            </body></html>
+            HTML);
         file_put_contents($this->work.'/pages/02-category.html', '<html><head><title>Tools - Source Shop</title></head><body class="archive"><h1>Tools</h1><p>Tools description</p></body></html>');
         file_put_contents($this->work.'/pages/03-about.html', <<<'HTML'
 <html><head><title>关于我们 - Source Shop</title></head><body><main><article class="entry-content">

@@ -52,9 +52,29 @@ class WooCommerceThemeBuilder
         $this->put($themeDir.'/assets/css/base.css', $this->baseCss());
         $this->put($themeDir.'/assets/css/woocommerce.css', $this->woocommerceCss());
         $this->put($themeDir.'/assets/css/blocks-compat.css', $this->blocksCompatCss());
-        $this->put($themeDir.'/assets/css/responsive.css', $this->responsiveCss($tokens));
-
         $copiedImages = $this->copyImages($themeDir, (array) ($assets['images'] ?? []), (string) ($assets['work_dir'] ?? ''));
+        $catalog = [];
+        foreach ($options['products'] ?? [] as $product) {
+            if (! isset($product['catalog_key'])) {
+                continue;
+            }
+            $localImages = static fn (array $urls): array => array_values(array_filter(array_map(static fn ($url) => $copiedImages[$url] ?? null, $urls)));
+            $product['images'] = $localImages($product['images']);
+            foreach ($product['variants'] as $index => $variant) {
+                $product['variants'][$index]['images'] = $localImages($variant['images']);
+            }
+            $catalog[$product['catalog_key']] = $product;
+        }
+        if ($catalog) {
+            $data = var_export($catalog, true);
+            $this->put($themeDir.'/inc/catalog.php', "<?php\ndefined('ABSPATH') || exit;\nreturn ".$data.";\n");
+            $this->put($themeDir.'/inc/catalog-import.php', file_get_contents(resource_path('site-clone/catalog-import.php')));
+        }
+        $layout = $options['layout'] ?? [];
+        $storefront = new StorefrontLayout;
+        $content = $storefront->content($layout, $options['destinations'] ?? []);
+        $this->put($themeDir.'/inc/storefront.json', json_encode($content, JSON_THROW_ON_ERROR | JSON_HEX_TAG));
+        $this->put($themeDir.'/assets/css/responsive.css', $this->responsiveCss($tokens).$storefront->css($layout, $copiedImages));
         $this->sampleImages($themeDir);
 
         $zipPath = rtrim($outputDir, '/\\').'/'.$slug.'.zip';
@@ -69,7 +89,8 @@ class WooCommerceThemeBuilder
             'sha256' => hash_file('sha256', $zipPath) ?: '',
             'size' => filesize($zipPath) ?: 0,
             'files' => $this->relativeFiles($themeDir, $files),
-            'images' => $copiedImages,
+            'images' => array_values($copiedImages),
+            'layout_regions' => array_map('array_keys', $layout),
             'woocommerce_baseline' => self::WOOCOMMERCE_BASELINE,
             'templates' => [
                 'woocommerce/archive-product.php',
@@ -86,7 +107,7 @@ class WooCommerceThemeBuilder
 Theme Name: {$name}
 Theme URI: https://example.com/{$slug}
 Author: Shop Agent
-Description: 由一键仿站生成，仅复刻视觉；Cart、Checkout、My Account 使用 WooCommerce 原生短代码与表单。
+Description: 由一键仿站生成，支持布局复刻和采样商品导入。Cart、Checkout、My Account 使用 WooCommerce 原生短代码与表单。
 Version: {$version}
 Requires at least: 6.4
 Tested up to: 6.7
@@ -121,6 +142,9 @@ define('SA_CLONE_TEXT_DOMAIN', '__TEXT_DOMAIN__');
 require_once get_template_directory().'/inc/template-functions.php';
 require_once get_template_directory().'/inc/category-banners.php';
 require_once get_template_directory().'/inc/woocommerce.php';
+if (is_file(get_template_directory().'/inc/catalog-import.php')) {
+    require_once get_template_directory().'/inc/catalog-import.php';
+}
 
 function sa_clone_setup(): void
 {
@@ -149,7 +173,7 @@ function sa_clone_assets(): void
     $woocommerceDeps = class_exists('WooCommerce') ? ['sa-base', 'woocommerce-general'] : ['sa-base'];
     wp_enqueue_style('sa-woocommerce', $uri.'/assets/css/woocommerce.css', $woocommerceDeps, SA_CLONE_VERSION);
     wp_enqueue_style('sa-blocks', $uri.'/assets/css/blocks-compat.css', ['sa-woocommerce'], SA_CLONE_VERSION);
-    wp_enqueue_style('sa-responsive', $uri.'/assets/css/responsive.css', ['sa-woocommerce', 'sa-blocks'], SA_CLONE_VERSION);
+    wp_enqueue_style('sa-responsive', $uri.'/assets/css/responsive.css', ['sa-woocommerce', 'sa-blocks'], (string) filemtime(get_template_directory().'/assets/css/responsive.css'));
 }
 add_action('wp_enqueue_scripts', 'sa_clone_assets', 20);
 
@@ -219,12 +243,16 @@ PHP;
         </div>
         <nav class="sa-primary-nav" aria-label="主导航">
             <?php
-            wp_nav_menu([
-                'theme_location' => 'primary',
-                'container' => false,
-                'fallback_cb' => false,
-                'depth' => 2,
-            ]);
+            if (! has_nav_menu('primary')) {
+                sa_clone_menu('header');
+            } else {
+                wp_nav_menu([
+                    'theme_location' => 'primary',
+                    'container' => false,
+                    'fallback_cb' => false,
+                    'depth' => 2,
+                ]);
+            }
             ?>
         </nav>
         <div class="sa-header-actions">
@@ -259,11 +287,14 @@ PHP;
             <div class="sa-footer-widgets"><?php dynamic_sidebar('footer-widgets'); ?></div>
         <?php endif; ?>
         <nav class="sa-footer-nav" aria-label="页脚导航">
-            <?php wp_nav_menu(['theme_location' => 'footer', 'container' => false, 'fallback_cb' => false, 'depth' => 1]); ?>
+            <?php if (has_nav_menu('footer')) : ?>
+                <?php wp_nav_menu(['theme_location' => 'footer', 'container' => false, 'fallback_cb' => false, 'depth' => 1]); ?>
+            <?php else : ?>
+                <?php sa_clone_menu('footer'); ?>
+            <?php endif; ?>
         </nav>
         <p class="sa-footer-note">
             <?php echo esc_html(date_i18n('Y')); ?> <?php bloginfo('name'); ?>。
-            主题仅复刻视觉，订单、支付与账户由 WooCommerce 原生处理。
         </p>
     </div>
 </footer>
@@ -313,14 +344,17 @@ PHP;
 get_header();
 ?>
 <section class="sa-hero">
+    <?php $hero = sa_clone_storefront(); ?>
     <div class="sa-container sa-hero-inner">
         <div class="sa-hero-copy">
             <p class="sa-eyebrow"><?php bloginfo('name'); ?></p>
-            <h1><?php echo esc_html(get_bloginfo('description') ?: '精选好物，轻松选购'); ?></h1>
-            <p>按源站视觉生成的主题首页。商品、购物车与结账均由 WooCommerce 原生渲染。</p>
+            <h1><?php echo esc_html(($hero['title'] ?? '') ?: (get_bloginfo('description') ?: '精选好物，轻松选购')); ?></h1>
+            <?php if (! empty($hero['description'])) : ?>
+                <p><?php echo esc_html($hero['description']); ?></p>
+            <?php endif; ?>
             <div class="sa-hero-actions">
                 <?php if (class_exists('WooCommerce')) : ?>
-                    <a class="button sa-button-primary" href="<?php echo esc_url(wc_get_page_permalink('shop')); ?>">开始选购</a>
+                    <a class="button sa-button-primary" href="<?php echo esc_url(wc_get_page_permalink('shop')); ?>"><?php echo esc_html(($hero['action'] ?? '') ?: '开始选购'); ?></a>
                 <?php endif; ?>
                 <a class="button sa-button-ghost" href="#featured">查看推荐</a>
             </div>
@@ -330,7 +364,7 @@ get_header();
 
 <div class="sa-container sa-home-sections">
     <?php if (shortcode_exists('product_categories')) : ?>
-        <section class="sa-home-section">
+        <section class="sa-home-section sa-categories">
             <h2 class="sa-section-title">商品分类</h2>
             <?php echo do_shortcode('[product_categories number="6" columns="6" hide_empty="0"]'); ?>
         </section>
@@ -563,6 +597,39 @@ PHP;
 
 if (! defined('ABSPATH')) {
     exit;
+}
+
+function sa_clone_storefront(): array
+{
+    static $data;
+    return $data ??= (array) json_decode(file_get_contents(__DIR__.'/storefront.json'), true);
+}
+
+function sa_clone_menu(string $region): void
+{
+    $items = sa_clone_storefront()[$region] ?? [];
+    $links = [];
+    foreach ($items as $item) {
+        $type = $item['type'];
+        if ($type === 'home') {
+            $url = home_url('/');
+        } elseif ($type === 'content') {
+            $page = get_page_by_path($item['slug']);
+            $url = $page && $page->post_status === 'publish' ? get_permalink($page) : '';
+        } elseif ($type === 'category') {
+            $url = get_term_link($item['slug'], 'product_cat');
+        } elseif (function_exists('wc_get_page_permalink')) {
+            $url = wc_get_page_permalink($type === 'account' ? 'myaccount' : $type);
+        } else {
+            continue;
+        }
+        if (is_string($url) && $url !== '') {
+            $links[] = '<li><a href="'.esc_url($url).'">'.esc_html($item['label']).'</a></li>';
+        }
+    }
+    if ($links) {
+        echo '<ul>'.implode('', $links).'</ul>';
+    }
 }
 
 function sa_clone_price_html(): string
@@ -853,6 +920,14 @@ CSS;
     {
         return <<<'CSS'
 /* 商品网格与卡片 */
+.sa-categories .woocommerce ul.products { grid-template-columns: repeat(auto-fit, minmax(min(140px,100%), 1fr)); }
+.sa-categories .woocommerce ul.products::before,
+.sa-categories .woocommerce ul.products::after { display: none; }
+.sa-categories .woocommerce ul.products li.product-category.product { width: auto; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.sa-categories .woocommerce ul.products li.product-category img[src*="placeholder"] { display: none; }
+.woocommerce ul.products li.product span.onsale { margin: 0; inset: 8px 8px auto auto; }
+.sa-shop-main { min-width: 0; }
+.sa-shop-main .woocommerce-ordering select { max-width: 100%; }
 .woocommerce ul.products,
 .woocommerce-page ul.products {
     display: grid;
@@ -1100,7 +1175,7 @@ CSS;
 
     /**
      * @param  array<int, array<string, mixed>>  $images
-     * @return array<int, string>
+     * @return array<int|string, string>
      */
     private function copyImages(string $themeDir, array $images, string $workDir): array
     {
@@ -1108,7 +1183,7 @@ CSS;
         $target = $themeDir.'/assets/images';
         $this->ensureDirectory($target);
 
-        foreach (array_slice($images, 0, 12) as $index => $image) {
+        foreach (array_slice($images, 0, 48) as $index => $image) {
             $source = (string) ($image['file'] ?? '');
 
             if ($source === '' || $workDir === '') {
@@ -1128,7 +1203,7 @@ CSS;
             $name = sprintf('%02d-%s.%s', $index + 1, substr(sha1($absolute), 0, 8), $extension);
 
             if (@copy($absolute, $target.'/'.$name)) {
-                $copied[] = $name;
+                $copied[$image['url'] ?? $index] = $name;
             }
         }
 

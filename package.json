@@ -17,6 +17,8 @@
         "@laravel/multiplex": "^0.4.1"
     },
     "dependencies": {
-        "@larksuiteoapi/node-sdk": "^1.77.0"
+        "@larksuiteoapi/node-sdk": "^1.77.0",
+        "playwright-core": "^1.66.1",
+        "pngjs": "^7.0.0"
     }
 }

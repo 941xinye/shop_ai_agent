@@ -120,7 +120,7 @@ flowchart LR
 
 ### 4.3 一键仿站
 
-一键仿站抓取已获授权的电商站，生成可导入 WordPress 的 **WooCommerce classic 主题 + WXR 内容包**。只复刻视觉，不复制功能逻辑。
+一键仿站抓取已获授权的电商站，生成可导入 WordPress 的 **WooCommerce classic 主题 + WXR 内容包**。主题复用 WooCommerce 原生功能，支持商品草稿迁移、确认部署和首页视觉验收。
 
 1. 前置条件：已切换默认建站环境，且 `EnvironmentSiteCatalog` 能列出该环境的站点；不满足时只提示，不创建任务。
 2. 输入 `一键仿站` 后进入 `collecting`，提示回复 `源站地址 目标站点标识`：
@@ -130,6 +130,13 @@ flowchart LR
 4. 发起人点击「确认并开始抓取」后，确认需同时满足：发起人本人、状态为 `awaiting_confirmation`、`plan_hash` 一致、未过期；随后原子切到 `queued` 且只能消费一次。
 5. `CrawlSiteCloneJob` 按计划抓取页面、公开 CSS 与图片；`PackageSiteCloneJob` 提取设计令牌、生成主题与内容包，成功后写入 24 小时有效的私有 ZIP 与签名下载链接。
 6. 失败可从卡片「重新预检」重试，必须重新预检并再次确认；`queued/crawling/packaging` 开始后不允许取消。
+7. 下载不会修改站点。发起人在完成卡单独确认部署后，任务进入 `deploy_queued → deploying`。队列校验 ZIP 摘要和站点登记，切换独立主题目录，补齐商城页面，导入内容并检查首页。导入或首页检查失败时尝试恢复旧主题及首页模式，已写入的页面、媒体和商品仍需人工核对。素材包成功状态和部署结果分别保留，部署错误见 `result.deployment_error`。
+8. Chrome 离线重放已抓取的源站首页和目标 WordPress 首页快照，比较 375、768、1440 像素宽度的首屏、中部和页脚。仅应用能降低平均 RGB 差异且不增加横向溢出的 CSS，写回后重新截图。差异超过 8%、关键区域缺失或横向溢出超过 1 像素时提示人工复核。完成卡提供限时截图和差异报告，修正只写入目标主题，原素材包保持不变。
+
+**运行条件**
+
+- 仿站队列需安装 Node 依赖（`npm ci`）和可用的 Chrome/Chromium，必要时指定 `SITE_CLONE_BROWSER_PATH`。默认 `auto` 渲染加载空壳，`always` 尝试渲染全部 HTML，`off` 禁用浏览器和视觉验收。动态页面仅回放经安全抓取的同源 GET 脚本和数据。
+- 测试站复用一键建站的 SSH 配置。正式站需在 `SITE_CLONE_PRODUCTION_SSH` 按域名指定独立连接与飞书操作员 ID，见 `.env.example`。目标为宝塔单站根目录 `/www/wwwroot/<域名>`，需要已启用 WooCommerce，站点用户可写主题、媒体目录，SSH 用户可执行 `sudo -n -u www bash -s`，服务器需有 flock、PHP CLI 和 ZIP 扩展。缺少 WordPress Importer 时尝试从 WordPress 官方安装，离线环境请预装。更新代码和配置后重启仿站队列。
 
 **仿站范围与边界**
 
@@ -146,7 +153,7 @@ flowchart LR
 - 不 dequeue WooCommerce 核心脚本，保留商品循环、单产品摘要、Tabs、相关产品、购物车、结账、账户导航 hooks。
 - 同时生成 classic 与 Cart/Checkout Blocks 选择器（`.woocommerce-*` 与 `.wc-block-*`），不覆盖 block 模板。
 - 支付方式、条款勾选、优惠券、表单校验与 nonce 全部由 WooCommerce 原生输出。
-- WXR 只导入内容页、商品分类和可选 8 个示例商品；不导入订单、用户、评论、优惠券与附件。
+- 默认采样 3 个商品页，可通过 `SITE_CLONE_PRODUCT_LIMIT` 调整。需先启用配套主题，再导入 WXR。主题将可识别的商品、变体和图片写入 WooCommerce 和媒体库。无可用源商品时默认使用 8 个示例商品，自动部署时所有商品均为草稿。发布前核对库存和币种。不导入订单、用户、评论或优惠券。
 
 **抓取安全**
 

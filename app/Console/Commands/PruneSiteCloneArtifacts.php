@@ -26,6 +26,7 @@ class PruneSiteCloneArtifacts extends Command
             ->whereNotNull('artifact_path')
             ->whereNotNull('artifact_expires_at')
             ->where('artifact_expires_at', '<', now())
+            ->whereNotIn('status', ['deploying', 'deploy_queued'])
             ->orderBy('id')
             ->each(function (SiteCloneRun $run) use ($disk, $root, &$removed): void {
                 $relative = ltrim((string) $run->artifact_path, '/');

@@ -6,6 +6,7 @@ use App\Agent\EnvironmentSetup\EnvironmentSiteCatalog;
 use App\Agent\EnvironmentSetup\SiteBuildAgent;
 use App\Agent\Integrations\FeishuClient;
 use App\Jobs\CrawlSiteCloneJob;
+use App\Jobs\DeploySiteCloneJob;
 use App\Jobs\PreflightSiteCloneJob;
 use App\Models\EnvironmentSetupRun;
 use App\Models\SiteBuildRun;
@@ -104,6 +105,7 @@ class SiteCloneAgent
             'site_clone_cancel' => $this->cancel($run),
             'site_clone_retry' => $this->retry($run),
             'site_clone_download' => $this->download($run),
+            'site_clone_deploy' => $this->deploy($run, (string) ($value['token'] ?? '')),
             default => $this->toast('info', '暂不支持该操作'),
         };
     }
@@ -420,6 +422,36 @@ class SiteCloneAgent
     /**
      * @return array<string, mixed>
      */
+    private function deploy(SiteCloneRun $run, string $token): array
+    {
+        $result = $run->result;
+        if ($run->status !== 'succeeded' || ! $run->artifact_expires_at?->isFuture() || $token === ''
+            || ! hash_equals($result['deploy_token'] ?? '', $token)) {
+            return $this->toast('error', '部署确认已失效或已使用');
+        }
+        try {
+            app(CloneDeployment::class)->target($run);
+        } catch (SiteCloneException $e) {
+            return $this->toast('error', $e->getMessage());
+        }
+        unset($result['deploy_token']);
+        $claimed = SiteCloneRun::whereKey($run->id)->where('status', 'succeeded')
+            ->where('result->deploy_token', $token)->where('artifact_expires_at', '>', now())
+            ->update(['status' => 'deploy_queued', 'result' => json_encode($result, JSON_THROW_ON_ERROR), 'finished_at' => null]);
+        if (! $claimed) {
+            return $this->toast('info', '部署已提交或已过期');
+        }
+        try {
+            DeploySiteCloneJob::dispatch($run->uuid);
+        } catch (Throwable $e) {
+            (new DeploySiteCloneJob($run->uuid))->failed($e);
+
+            return $this->toast('error', '部署队列不可用');
+        }
+
+        return $this->toast('success', '已提交部署和视觉验收任务');
+    }
+
     private function download(SiteCloneRun $run): array
     {
         $url = $this->cards->downloadUrl($run);

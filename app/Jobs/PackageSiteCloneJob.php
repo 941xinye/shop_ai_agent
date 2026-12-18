@@ -69,6 +69,7 @@ class PackageSiteCloneJob implements ShouldQueue
             'result' => [
                 'message' => '仿站主题素材包已生成。',
                 'sha256' => $package['sha256'],
+                'deploy_token' => bin2hex(random_bytes(24)),
                 'size' => $package['size'],
                 'content' => $package['content'],
                 'theme' => [

@@ -22,6 +22,10 @@ class SiteCloneDownloadController extends Controller
         }
 
         $relative = ltrim((string) $run->artifact_path, '/');
+        if (request()->boolean('review')) {
+            abort_unless(isset($run->result['visual']), 404);
+            $relative = 'site-clone/'.$run->uuid.'/review.zip';
+        }
 
         if (! str_starts_with($relative, 'site-clone/')) {
             abort(404, '仿站产物不存在');

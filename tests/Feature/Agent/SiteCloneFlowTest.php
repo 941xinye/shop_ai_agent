@@ -2,8 +2,14 @@
 
 namespace Tests\Feature\Agent;
 
+use App\Agent\EnvironmentSetup\ScriptExecutor;
 use App\Agent\Integrations\FeishuBot;
+use App\Agent\SiteClone\CloneDeployment;
+use App\Agent\SiteClone\SiteCloneAgent;
+use App\Agent\SiteClone\SiteCloneCardBuilder;
+use App\Agent\SiteClone\SiteCloneException;
 use App\Jobs\CrawlSiteCloneJob;
+use App\Jobs\DeploySiteCloneJob;
 use App\Jobs\FeishuMessageJob;
 use App\Jobs\PreflightSiteCloneJob;
 use App\Models\EnvironmentSetupRun;
@@ -12,6 +18,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -168,6 +175,99 @@ class SiteCloneFlowTest extends TestCase
 
         $this->assertSame('success', $response['toast']['type']);
         $this->assertSame('collecting', SiteCloneRun::query()->firstOrFail()->status);
+    }
+
+    public function test_deploy_confirmation_is_single_use_owner_bound_and_checks_artifact(): void
+    {
+        Storage::fake('local');
+        $run = $this->awaitingRun('hash');
+        $path = 'site-clone/site-clone-'.$run->uuid.'.zip';
+        Storage::disk('local')->put($path, 'tampered');
+        $run->update(['status' => 'succeeded', 'artifact_path' => $path, 'artifact_expires_at' => now()->addHour(),
+            'result' => ['sha256' => hash('sha256', 'original'), 'deploy_token' => 'once']]);
+        $agent = app(SiteCloneAgent::class);
+        $value = ['action' => 'site_clone_deploy', 'run_id' => $run->uuid, 'token' => 'once'];
+        $this->assertSame('error', $agent->handleAction($value, 'someone')['toast']['type']);
+        $this->assertSame('error', $agent->handleAction(['token' => 'invalid'] + $value, 'ou_user')['toast']['type']);
+        $this->assertSame('success', $agent->handleAction($value, 'ou_user')['toast']['type']);
+        $this->assertSame('error', $agent->handleAction($value, 'ou_user')['toast']['type']);
+        Queue::assertPushed(DeploySiteCloneJob::class, 1);
+        $job = new DeploySiteCloneJob($run->uuid);
+        app()->call([$job, 'handle']);
+        $this->assertStringContainsString('校验失败', $run->refresh()->result['deployment_error']);
+        $this->assertSame('error', $agent->handleAction($value, 'ou_user')['toast']['type']);
+    }
+
+    public function test_visual_review_applies_only_improved_css_and_produces_signed_report(): void
+    {
+        Storage::fake('local');
+        $run = $this->awaitingRun('hash');
+        $disk = Storage::disk('local');
+        $root = 'site-clone/'.$run->uuid;
+        $html = '<style>body{margin:0}header{height:90px}section{height:530px;background:rgb(20,40,90)}footer{height:300px}</style><link rel="stylesheet" href="/theme/assets/css/responsive.css"><header class="sa-site-header">Store</header><section class="sa-hero"><h1>Welcome</h1></section><footer>Info</footer>';
+        $disk->put($root.'/work/home.html', $html);
+        $prefix = 'site-clone-'.$run->uuid;
+        $path = 'site-clone/'.$prefix.'.zip';
+        $zip = new \ZipArchive;
+        $zip->open($disk->path($path), \ZipArchive::CREATE);
+        $zip->addFromString($prefix.'/theme/shop-agent-clone.zip', 'test-theme');
+        $zip->addFromString($prefix.'/content.xml', 'test-content');
+        $zip->close();
+        $run->update(['status' => 'deploy_queued', 'artifact_path' => $path, 'artifact_expires_at' => now()->addHour(),
+            'result' => ['sha256' => hash_file('sha256', $disk->path($path))],
+            'parameters' => ['site_url' => 'http://woo-bt.test/', 'crawl' => ['pages' => [['type' => 'home', 'url' => $run->source_url, 'file' => 'home.html']], 'images' => [], 'css' => []]]]);
+        $script = $this->mock(ScriptExecutor::class);
+        $css = '';
+        $script->shouldReceive('sshKeyFile')->times(4)->andReturnUsing(function ($connection, $input, $timeout, $command) use (&$css, $html) {
+            $this->assertSame(['sudo', '-n', '-u', 'www', 'bash', '-s'], $command);
+            $this->assertStringContainsString('cd /www/wwwroot/woo-bt.test', $input);
+            if (str_contains($input, 'run install')) {
+                $this->assertStringContainsString(base64_encode('test-theme'), $input);
+                $this->assertStringContainsString(base64_encode('test-content'), $input);
+                $output = 'SA_IMPORTED=2';
+            } elseif (str_contains($input, 'run correct')) {
+                preg_match('~correction\.css" <<[^\n]+\n(.*?)\nPAYLOAD~s', $input, $match);
+                $css = base64_decode($match[1]);
+                $output = 'SA_CORRECTED';
+            } else {
+                $output = 'SA_PAGE='.base64_encode(json_encode(['html' => str_replace('20,40,90', '240,230,210', $html), 'assets' => ['/theme/assets/css/responsive.css' => base64_encode($css)]]));
+            }
+
+            return ['successful' => true, 'output' => $output, 'error' => ''];
+        });
+        $job = new DeploySiteCloneJob($run->uuid);
+        app()->call([$job, 'handle']);
+        app()->call([$job, 'handle']);
+        $this->assertSame('succeeded', $run->refresh()->status);
+        $this->assertSame(2, $run->result['deployment']['inserted']);
+        $report = $run->result['visual'];
+        $this->assertTrue($report['applied']);
+        $this->assertCount(3, $report['views']);
+        foreach ($report['views'] as $view) {
+            $this->assertLessThan($view['before'], $view['after']);
+        }
+        $url = app(SiteCloneCardBuilder::class)->downloadUrl($run, true);
+        $this->get($url)->assertDownload('review.zip');
+        $this->get($url.'&extra=1')->assertForbidden();
+    }
+
+    public function test_production_deploy_requires_its_own_host_and_operator(): void
+    {
+        $run = $this->awaitingRun('hash');
+        $run->update(['environment' => 'production', 'parameters' => ['site_url' => 'https://store.example.org']]);
+        config(['services.store.sites' => [['name' => 'local', 'url' => 'https://store.example.org/', 'driver' => 'woocommerce']]]);
+        $service = app(CloneDeployment::class);
+        foreach ([[], ['store.example.org' => config('environment_setup.test')]] as $ssh) {
+            config(['site_clone.production_ssh' => $ssh]);
+            try {
+                $service->target($run);
+                $this->fail('Unauthorized production target');
+            } catch (SiteCloneException $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+        }
+        config(['site_clone.production_ssh' => ['store.example.org' => ['operators' => ['ou_user'], 'host' => 'dedicated'] + config('environment_setup.test')]]);
+        $this->assertSame('dedicated', $service->target($run)['ssh']['host']);
     }
 
     private function awaitingRun(string $hash): SiteCloneRun

@@ -26,7 +26,7 @@
 | 经营异常诊断 | 检测销售骤降、退款率异常、订单漏报和连续零订单。提供订单、商品、退款原因线索及核查步骤。已用七日副本回放。 | [预警](store-integration-setup.md#p1-1c-经营异常预警) · [诊断](store-integration-setup.md#p1-1d-经营异常诊断与行动建议) |
 | 飞书异常处理 | 原群认领、转派、催办、主管升级、结案与效率统计。模拟交接通过，待真人验证。结案只更新记录，不执行退款或补发回调。 | [处理指令](store-integration-setup.md#p1-1e-异常处理闭环) · [超时规则](store-integration-setup.md#p1-1f-异常超时与升级提醒) · [测试](../tests/Feature/Agent/StoreAlertCaseTest.php) |
 | 建站与管理 | 环境初始化、模板选择、创建、验证和删除。部署环境需逐项核验域名、权限和站点可达性。 | [建站流程](site-build-flow.md) · [上线清单 §六](launch-checklist.md) |
-| 仿站 | 受控页面抓取、主题与内容打包、独立站导入。8 件示例商品，浏览器覆盖 5 个页面、3 档宽度，至结账摘要。未下单或支付，抓取不执行源站脚本。 | [仿站增补验收](../SITECLONE_TEST_REPORT.md) |
+| 仿站 | 支持同源动态页面回放、响应式主题生成、商品草稿和变体导入、确认部署与三档宽度首页视觉验收。已用隔离 WordPress 验证部署和主题恢复，真实远端 SSH 部署仍需验证。 | [流程和运行条件](site-build-flow.md#43-一键仿站) |
 | 队列与运维 | 普通、环境和仿站队列保活、超时恢复、飞书告警。已有虚拟机常驻实例演练记录。 | [演练与复验](p2-queue-drill-2026-12-16.md) · [部署](deployment.md) · [回滚](launch-checklist.md) |
 | 文章与验收记录 | 飞书审批后仅在绑定的 WordPress 测试站创建草稿。支持结果未知时只读核对，导出任务、计量及商品和文章审批事件。 | [P0-2C 核对与审计](article-recovery.md) · [文章审批](../app/Agent/Team/ArticleReview.php) · [证据导出](../app/Console/Commands/TeamEvidence.php) |
 | 素材与广告 | 命令行基于授权照片制作九图、字幕及 27 秒无声视频。广告 CSV 输出只读建议，无自动投放或调价。 | [P3 参数与依赖](project-analysis-2026-12-16.md) · [素材命令](../app/Console/Commands/TeamMedia.php) · [广告指标](../app/Agent/Team/AdMetrics.php) |

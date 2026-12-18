@@ -13,6 +13,15 @@ return [
 
     'generator_version' => '1.0.0',
 
+    // Keyed by registered domain. Never fall back to test credentials in production.
+    'production_ssh' => json_decode((string) env('SITE_CLONE_PRODUCTION_SSH', '{}'), true) ?: [],
+
+    'browser' => [
+        // auto 只渲染空壳页，always 也处理部分服务端渲染的页面，off 禁用。
+        'mode' => env('SITE_CLONE_BROWSER_MODE', 'auto'),
+        'path' => env('SITE_CLONE_BROWSER_PATH'),
+    ],
+
     /*
     |--------------------------------------------------------------------------
     | 抓取限额
@@ -48,7 +57,7 @@ return [
     'samples' => [
         'home' => 1,
         'shop' => 1,
-        'product' => 3,
+        'product' => (int) env('SITE_CLONE_PRODUCT_LIMIT', 3),
         'category' => 2,
         'cart' => 1,
         'checkout' => 1,

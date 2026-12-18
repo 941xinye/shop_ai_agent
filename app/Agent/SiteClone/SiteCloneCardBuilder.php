@@ -41,7 +41,7 @@ class SiteCloneCardBuilder
             '**采样计划**：'.implode('、', $summary),
             '**限额**：最多 '.(int) config('site_clone.crawl.max_pages', 20).' 页，总下载 '.(int) round(((int) config('site_clone.crawl.max_total_bytes', 100 * 1024 * 1024)) / 1048576).' MiB',
             '',
-            '仿站只复刻视觉：生成 WooCommerce classic 主题 + 内容包；Shop、Cart、Checkout、My Account 保留 WooCommerce 原生短代码、表单、支付与账户逻辑，不静态化。',
+            '生成 WooCommerce 主题和内容包。采样商品页的公开名称、图片、描述、价格、SKU、库存及变体将导入为草稿。未识别到商品时使用示例商品。购物车、结账和账户保留原生逻辑。',
             '请确认：你已获得源站的复制与素材使用授权，并同意按上述范围抓取。',
         ];
 
@@ -74,6 +74,20 @@ class SiteCloneCardBuilder
         if (isset($result['message'])) {
             $lines[] = (string) $result['message'];
         }
+        if (isset($result['deployment_error'])) {
+            $lines[] = '⚠️ '.$result['deployment_error'];
+        }
+        if (isset($result['deployment'])) {
+            $lines[] = '站点地址：'.$result['deployment']['url'];
+            $lines[] = '新增内容（页面和商品）：'.$result['deployment']['inserted'];
+        }
+        if (isset($result['visual'])) {
+            $visual = $result['visual'];
+            $lines[] = '首页截图验收：'.($visual['manual_review'] ? '需要人工复核' : '通过').($visual['applied'] ? '，已应用样式修正' : '');
+            foreach ($visual['views'] as $view) {
+                $lines[] = $view['width'].'px 平均色差：'.$view['before'].'% → '.$view['after'].'%';
+            }
+        }
 
         if ($run->last_error !== null && $run->last_error !== '') {
             $lines[] = '**原因**：'.$run->last_error;
@@ -85,6 +99,17 @@ class SiteCloneCardBuilder
             $downloadUrl = $this->downloadUrl($run);
 
             if ($downloadUrl !== null) {
+                if (isset($result['deploy_token'])) {
+                    $label = $run->environment === 'production' ? '正式站' : '测试站';
+                    $elements[] = $this->text('部署将切换'.$label.'主题，导入内容并自动校正首页样式。目标：'.$parameters['site_url'].'。旧主题保留，已导入内容不会自动删除。');
+                    $button = $this->actionButton('部署到'.$label.'并验收', 'site_clone_deploy', $run, 'danger', ['token' => $result['deploy_token']]);
+                    $button['confirm'] = ['title' => ['tag' => 'plain_text', 'content' => '确认切换'.$label.'主题？'],
+                        'text' => ['tag' => 'plain_text', 'content' => '将在 '.$parameters['site_url'].' 导入内容并应用样式。']];
+                    $elements[] = ['tag' => 'action', 'actions' => [$button]];
+                }
+                if (isset($result['visual'])) {
+                    $elements[] = ['tag' => 'action', 'actions' => [['tag' => 'button', 'text' => ['tag' => 'plain_text', 'content' => '下载截图与差异报告'], 'url' => $this->downloadUrl($run, true)]]];
+                }
                 $elements[] = $this->text('下载有效期至：'.($run->artifact_expires_at?->format('Y-m-d H:i') ?? '24 小时内'));
                 $elements[] = [
                     'tag' => 'action',
@@ -99,10 +124,12 @@ class SiteCloneCardBuilder
 
             if (isset($result['content']) && is_array($result['content'])) {
                 $elements[] = $this->text(sprintf(
-                    '内容包：内容页 %d、分类 %d、示例商品 %d。安装顺序见包内 IMPORT.txt。',
+                    '内容包：内容页 %d、分类 %d、%s %d、变体 %d。安装顺序见包内 IMPORT.txt。',
                     (int) ($result['content']['pages'] ?? 0),
                     (int) ($result['content']['categories'] ?? 0),
+                    ! empty($result['content']['source_products']) ? '源站商品草稿' : '示例商品',
                     (int) ($result['content']['products'] ?? 0),
+                    (int) ($result['content']['variants'] ?? 0),
                 ));
             }
         }
@@ -119,7 +146,7 @@ class SiteCloneCardBuilder
         }
 
         $template = match ($run->status) {
-            'succeeded' => 'green',
+            'succeeded' => isset($result['deployment_error']) || ! empty($result['visual']['manual_review']) ? 'orange' : 'green',
             'failed' => 'red',
             'cancelled' => 'grey',
             default => 'blue',
@@ -128,7 +155,7 @@ class SiteCloneCardBuilder
         return $this->card('一键仿站', $elements, $template);
     }
 
-    public function downloadUrl(SiteCloneRun $run): ?string
+    public function downloadUrl(SiteCloneRun $run, bool $review = false): ?string
     {
         if ($run->status !== 'succeeded' || $run->artifact_path === null) {
             return null;
@@ -138,13 +165,16 @@ class SiteCloneCardBuilder
             return null;
         }
 
-        $url = URL::temporarySignedRoute(
+        // Sign the final HTTPS URL, even when the queue worker booted with an HTTP APP_URL.
+        $generator = clone URL::getFacadeRoot();
+        $generator->setRequest($generator->getRequest());
+        $generator->forceScheme('https');
+
+        return $generator->temporarySignedRoute(
             'site-clone.download',
             $run->artifact_expires_at ?? now()->addHours((int) config('site_clone.artifact_ttl_hours', 24)),
-            ['run' => $run->uuid],
+            ['run' => $run->uuid] + ($review ? ['review' => 1] : []),
         );
-
-        return preg_replace('/^http:\/\//i', 'https://', $url) ?? $url;
     }
 
     private function statusLabel(string $status): string

@@ -30,6 +30,14 @@ async function run() {
             for (const [width, height] of [[375, 812], [768, 1024], [1440, 900]]) {
                 await page.setViewportSize({ width, height });
                 await page.evaluate(() => document.fonts.ready);
+                if (name === 'home' && await page.locator('.sa-hero h1').innerText() === '春日精选') {
+                    const grid = page.locator('#featured ul.products').first();
+                    const columns = await grid.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+                    assert.equal(columns, { 375: 1, 768: 3, 1440: 5 }[width]);
+                    assert.equal(await grid.evaluate(el => getComputedStyle(el).columnGap), '13px');
+                    assert.equal(await page.locator('.sa-primary-nav a').first().innerText(), '关于我们');
+                    assert.equal(await page.locator('.sa-footer-nav a').first().innerText(), '工具');
+                }
                 const file = path.join(output, name + '-' + width + '.png');
                 await page.screenshot({ path: file, fullPage: true, animations: 'disabled' });
                 const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);

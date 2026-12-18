@@ -30,12 +30,16 @@ class SiteCloneCrawler
             throw new SiteCloneException('robots.txt 不允许抓取首页', 'robots_disallowed');
         }
 
-        $home = $this->fetcher->fetch($homeUrl, $maxHtml);
+        $remaining = (int) config('site_clone.crawl.max_total_bytes');
+        $probeDeadline = microtime(true) + 200;
+        $home = $this->fetcher->fetch($homeUrl, min($remaining, $maxHtml));
 
         if (! $home->isSuccessful()) {
             throw new SiteCloneException('首页返回 HTTP '.$home->status, 'home_unreachable');
         }
 
+        $home = $this->renderPage($home, $robots, $remaining);
+        $remaining -= $home->bytes;
         $this->requireStaticHome($home->body);
         $homeDetection = $this->detector->detect($home->finalUrl, $home->body);
         $candidates = [[
@@ -80,7 +84,7 @@ class SiteCloneCrawler
         $probed = 0;
 
         foreach ($probeOrder as $candidate) {
-            if ($probed >= $probeBudget) {
+            if ($probed >= $probeBudget || $remaining <= 0 || microtime(true) >= $probeDeadline) {
                 break;
             }
 
@@ -91,7 +95,9 @@ class SiteCloneCrawler
             $probed++;
 
             try {
-                $page = $this->fetcher->fetch($candidate['url'], $maxHtml);
+                $page = $this->fetcher->fetch($candidate['url'], min($maxHtml, $remaining));
+                $page = $this->renderPage($page, $robots, $remaining);
+                $remaining -= $page->bytes;
             } catch (Throwable $e) {
                 $warnings[] = '探测跳过 '.$candidate['url'].'：'.$e->getMessage();
 
@@ -103,6 +109,19 @@ class SiteCloneCrawler
             }
 
             $detection = $this->detector->detect($page->finalUrl, $page->body);
+            if ((int) config('site_clone.crawl.max_depth') >= 2 && in_array($detection['type'], ['shop', 'category'], true)) {
+                foreach ($this->extractUrls($page->body, $page->finalUrl, ResourceType::Link) as $link) {
+                    $url = $this->stripFragment($link);
+                    $key = $this->candidateKey($url);
+                    if (isset($seen[$key]) || strtolower((string) parse_url($url, PHP_URL_HOST)) !== strtolower($organization)
+                        || ! $this->isCrawlablePath($url) || $this->detector->guessFromUrl($url) !== 'product'
+                        || ! $this->robotsAllows($url, $robots)) {
+                        continue;
+                    }
+                    $seen[$key] = true;
+                    $sameHost[] = ['url' => $url, 'type' => 'product', 'confidence' => 0.55, 'reason' => '商品列表链接'];
+                }
+            }
             $candidates[] = [
                 'url' => $page->finalUrl,
                 'type' => $detection['type'],
@@ -121,6 +140,12 @@ class SiteCloneCrawler
         if (! $this->planContainsType($plan, 'home')) {
             array_unshift($plan, ['url' => $home->finalUrl, 'type' => 'home', 'confidence' => 0.9, 'reason' => '首页']);
             $plan = array_slice($plan, 0, (int) config('site_clone.crawl.max_pages', 20));
+        }
+
+        foreach ($plan as $index => $sample) {
+            if ($sample['type'] === 'product') {
+                $plan[$index]['migrate_product'] = true;
+            }
         }
 
         return [
@@ -165,6 +190,7 @@ class SiteCloneCrawler
         $pages = [];
         $cssUrls = [];
         $imageUrls = [];
+        $productImages = [];
 
         foreach (array_slice($plan, 0, $maxPages) as $index => $item) {
             $url = $this->fetcher->normalizeUrl((string) ($item['url'] ?? ''));
@@ -182,7 +208,11 @@ class SiteCloneCrawler
 
             try {
                 $page = $this->fetcher->fetch($url, min($maxHtml, $maxBytes - $totalBytes));
+                $page = $this->renderPage($page, $robots, $maxBytes - $totalBytes);
             } catch (Throwable $e) {
+                if (($item['type'] ?? '') === 'home') {
+                    throw $e;
+                }
                 $warnings[] = '页面抓取失败 '.$url.'：'.$e->getMessage();
 
                 continue;
@@ -206,7 +236,23 @@ class SiteCloneCrawler
             file_put_contents($workDir.'/'.$file, $page->body);
 
             $detection = $this->detector->detect($page->finalUrl, $page->body);
+            $productFile = null;
+            if (($item['type'] ?? '') === 'product' && ($item['migrate_product'] ?? false)) {
+                $product = (new ProductExtractor($this->fetcher))->extract($page->body, $page->finalUrl);
+                if ($product) {
+                    $productFile = $file.'.json';
+                    file_put_contents($workDir.'/'.$productFile, json_encode($product, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+                    foreach ([$product, ...$product['variants']] as $entry) {
+                        foreach ($entry['images'] as $src) {
+                            $productImages[$src] = true;
+                        }
+                    }
+                } else {
+                    $warnings[] = '未识别完整商品价格或规格，跳过：'.$page->finalUrl;
+                }
+            }
             $pages[] = [
+                'product_file' => $productFile,
                 'url' => $page->finalUrl,
                 'type' => (string) ($item['type'] ?? $detection['type']),
                 'detected_type' => $detection['type'],
@@ -263,13 +309,18 @@ class SiteCloneCrawler
 
         $images = [];
 
-        foreach (array_slice(array_keys($imageUrls), 0, 12) as $imageUrl) {
+        $selected = array_slice($imageUrls, 0, 12, true) + array_slice($productImages, 0, 36, true);
+        foreach (array_keys($selected) as $imageUrl) {
             if ($totalBytes >= $maxBytes) {
                 break;
             }
 
             try {
-                $resource = $this->fetcher->fetch($imageUrl, min($maxAsset, $maxBytes - $totalBytes));
+                $resource = $this->fetcher->fetch($imageUrl, min($maxAsset, $maxBytes - $totalBytes), beforeRequest: function (string $url) use ($robots, $sourceUrl): void {
+                    if (parse_url($url, PHP_URL_HOST) === parse_url($sourceUrl, PHP_URL_HOST) && ! $this->robotsAllows($url, $robots)) {
+                        throw new SiteCloneException('robots.txt 禁止抓取图片');
+                    }
+                });
             } catch (Throwable $e) {
                 $warnings[] = '图片抓取失败 '.$imageUrl.'：'.$e->getMessage();
 
@@ -479,6 +530,20 @@ class SiteCloneCrawler
         $info = @getimagesizefromstring($body);
 
         return [IMAGETYPE_JPEG => 'jpg', IMAGETYPE_PNG => 'png', IMAGETYPE_GIF => 'gif', IMAGETYPE_WEBP => 'webp'][$info[2] ?? 0] ?? null;
+    }
+
+    private function renderPage(FetchedResource $page, string $robots, int $budget): FetchedResource
+    {
+        $mode = config('site_clone.browser.mode');
+        if (! $page->isSuccessful() || ! $page->isHtml() ||
+            ($mode !== 'always' && ($mode !== 'auto' || ! $this->isScriptShell($page->body)))) {
+            return $page;
+        }
+
+        return (new BrowserRenderer($this->fetcher))->render($page, $budget,
+            fn (string $url): bool => $this->robotsAllows($url, $robots)
+                && ! preg_match('~wp-admin|wp-login|xmlrpc\.php|logout|add-to-cart=|remove_item|wc-ajax~i', rawurldecode($url))
+        );
     }
 
     private function requireStaticHome(string $html): void
