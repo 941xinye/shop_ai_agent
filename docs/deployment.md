@@ -125,7 +125,7 @@ Windows 下飞书服务可一键启停：`scripts/start-feishu.bat`（`start` / 
 
 ### 4.1 Windows 内容任务与本机验收站
 
-`start` 启动飞书监听、默认队列、建站队列、仿站队列和一个内容队列消费者。重复运行会跳过已运行的服务。调度器仍由 `watch` 或已有的外部调度服务负责。退出 `watch` 后再执行 `stop`，避免进程被重新拉起。启动器不注册系统开机任务。
+`start` 启动飞书监听、默认队列、建站队列、仿站队列和一个内容队列消费者。重复运行会跳过已运行的服务。`start` 也启动调度器，使用外部调度时不要叠加此启动器。退出 `watch` 后再执行 `stop`，避免进程被重新拉起。启动器不注册系统开机任务。
 
 在项目根目录运行以下命令。更换配置前先确认队列空闲，停止旧服务后再改配置。若使用配置缓存，改完执行 `php artisan config:clear`。
 
@@ -196,7 +196,7 @@ php artisan team:check
 先执行迁移增加 `process_identity` 字段，再更新并重启 worker。升级前先让旧任务执行完毕，旧记录缺少身份信息会报告失联。Linux 通过 `/proc` 读取系统启动 ID 和进程启动时钟，Windows 通过 PowerShell 读取进程启动时间，防止 PID 重用误判。巡检账号需能读取 worker 的进程信息。多机或容器部署时，每个 PID 命名空间应有唯一的主机名。在调度器看不到进程的每台 worker 主机或容器内，每分钟执行一次 `php artisan ops:queue-health --pulse`，只刷新本机存活记录。远端记录 120 秒未刷新即视为失联。
 
 - Linux 生产环境确认 CLI PHP 启用 PCNTL。按实际路径和用户调整 [Supervisor 模板](../deploy/supervisor/shop.conf)，安装到 Supervisor 的配置目录，执行 `supervisorctl reread`、`supervisorctl update`、`supervisorctl status`。已有 cron 或多机部署时只保留一个调度器。飞书长连接按需另行启动。
-- Windows 开发机运行 `scripts\start-feishu.bat watch`，保持窗口打开，每 30 秒检查四条队列与调度器并补拉退出进程，不启动飞书监听。脚本按项目 artisan 绝对路径识别进程，升级前先停用旧版脚本和手工启动的相对路径 worker。不要同时运行多个 watch 或外部调度器。停止时先用 Ctrl+C 退出巡检，确认任务结束后再执行 `scripts\start-feishu.bat stop`，该命令也会停止飞书。Windows 无 PCNTL 时无法强制中断挂起的 PHP 任务。
+- Windows 开发机运行 `scripts\start-feishu.bat watch`，保持窗口打开，先运行健康检查，正常时每轮间隔 30 秒并补拉缺失进程。探测异常时暂停新进程启动，按 30、60、120 秒退避，恢复可读后重置间隔，不启动飞书监听。脚本按项目 artisan 绝对路径识别进程，升级前先停用旧版脚本和手工启动的相对路径 worker。不要同时运行多个 watch 或外部调度器。停止时先用 Ctrl+C 退出巡检，确认任务结束后再执行 `scripts\start-feishu.bat stop`，该命令也会停止飞书。Windows 无 PCNTL 时无法强制中断挂起的 PHP 任务。
 - 发布时刷新配置和事件缓存，重启 worker。用 `php artisan schedule:list` 核对分钟任务。等待一个调度周期后运行 `php artisan ops:queue-health`，正常退出码为 0，异常为 1。独立监控每分钟运行此命令，不加 `--monitor`，这样调度器停摆也能被发现。`/up` 仅用于应用启动探测。
 
 ### 6.2 告警与超时处置

@@ -254,14 +254,19 @@ switch ($Action) {
         if (!$created) { $signal.Dispose(); throw '当前项目已有保活进程' }
         $deadline = if ($WatchMinutes) { (Get-Date).AddMinutes($WatchMinutes) } else { [datetime]::MaxValue }
         try {
-            while ((Get-Date) -lt $deadline -and !$signal.WaitOne(0)) {
-                try { Start-Services } catch { Write-Warning $_ }
-                try {
-                    $health = & php $artisan ops:queue-health 2>&1
-                    $status = if ($LASTEXITCODE -eq 0) { 'healthy' } else { "unhealthy $health" }
-                    Write-Output "$(Get-Date -Format o) $status"
-                } catch { Write-Warning $_ }
-                if ($signal.WaitOne(30000)) { break }
+            . (Join-Path $PSScriptRoot 'queue-watch.ps1')
+            Invoke-QueueWatch -Probe {
+                $health = & php $artisan ops:queue-health 2>&1
+                if ($LASTEXITCODE -eq 0) { return 'healthy' }
+                if ("$health" -notmatch 'ready=|probe_failed:') { throw 'Health command failed' }
+                return "unhealthy $health"
+            } -EnsureRunning {
+                if (!$signal.WaitOne(0)) { Start-Services }
+            } -Wait {
+                param($seconds)
+                $remaining = ($deadline - (Get-Date)).TotalMilliseconds
+                if ($remaining -le 0) { return $true }
+                return $signal.WaitOne([int][Math]::Min($remaining, $seconds * 1000.0)) -or (Get-Date) -ge $deadline
             }
         } finally { $signal.Dispose() }
     }

@@ -74,6 +74,10 @@ jobs:
       - name: Run Node sidecar tests
         run: node --test tests/Node/feishu-websocket.test.mjs
 
+      - name: Test queue watch backoff
+        shell: pwsh
+        run: ./tests/Fixtures/queue-watch.ps1
+
       - name: Migration smoke (forward + rollback + re-apply)
         env:
           DB_CONNECTION: sqlite

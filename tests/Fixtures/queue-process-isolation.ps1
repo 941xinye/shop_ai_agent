@@ -1,6 +1,10 @@
 # All process reads and stops are simulated. Never call native Stop-Process.
 $ErrorActionPreference = 'Stop'
-$project = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$source = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'scripts\start-feishu.ps1'
+# The watch stop event is named after the project root, even with mocked processes.
+$project = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$scripts = Join-Path $project 'scripts'
+$launcher = Join-Path $scripts 'start-feishu.ps1'
 $stopped = New-Object 'System.Collections.Generic.List[int]'
 function php { throw 'stop must work without booting Laravel' }
 function Test-Path { param($LiteralPath, $PathType) return $true }
@@ -32,7 +36,15 @@ function Stop-Process {
     $stopped.Add($Id)
 }
 
-& (Join-Path $project 'scripts\start-feishu.ps1') stop
+[void][IO.Directory]::CreateDirectory($scripts)
+try {
+    Copy-Item -LiteralPath $source -Destination $launcher
+    & $launcher stop
+} finally {
+    Remove-Item -LiteralPath $launcher -ErrorAction SilentlyContinue
+    [IO.Directory]::Delete($scripts)
+    [IO.Directory]::Delete($project)
+}
 if (($stopped | Sort-Object) -join ',' -ne '1,2,6,8,10,11') {
     throw "Unexpected matched processes: $stopped"
 }
