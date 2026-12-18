@@ -34,6 +34,7 @@ final class ProductHealth
         $blockers = [];
         try {
             $product = $writer->snapshot($task, $raw);
+            $warnings = array_merge($warnings, SpecConsistency::titleWarnings($product['name'], $product['specs']));
             $brief = ProductBrief::build($product, $site, [], $task->locale);
             ComplianceGuard::verifyFacts($brief);
             if ($brief['missing_fields']) {

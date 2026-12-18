@@ -8,6 +8,16 @@ use PHPUnit\Framework\TestCase;
 
 class SpecConsistencyTest extends TestCase
 {
+    public function test_title_diagnostics_keep_dimension_pairs_and_ignore_model_digits(): void
+    {
+        $specs = ['Size — 18 x12 in, 30cm', 'Weight — 0.22 kg', 'Quantity — 2'];
+        $this->assertSame([], SpecConsistency::titleWarnings('Model 42, 220 g, 18 × 12 in, 300 mm (2-Pack)', $specs));
+        $this->assertSame([], SpecConsistency::titleWarnings('Flag 45 × 90 cm', ['Size — 45*90cm, 90*180cm']));
+        $this->assertCount(3, SpecConsistency::titleWarnings('180g, 18 × 10 in (3-Pack)', $specs));
+        $this->assertStringContainsString('缺少', SpecConsistency::titleWarnings('220 g', ['Size — XL'])[0]);
+        $this->assertStringContainsString('冲突', SpecConsistency::titleWarnings('220 g', ['Weight — 180 g'])[0]);
+    }
+
     public function test_converts_decimal_units_and_thousands_without_crossing_dimensions(): void
     {
         $specs = ['重量 — 50g', '尺寸 — 1,200 mm', '电量 — 5000mAh'];

@@ -8,13 +8,16 @@
 
 param(
     [ValidateSet('start', 'stop', 'status', 'watch')]
-    [string]$Action = 'start'
+    [string]$Action = 'start',
+    [ValidateRange(0, 10080)]
+    [int]$WatchMinutes = 0
 )
 
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 $logDir = Join-Path $root 'storage\logs'
+$watchName = 'Local\ShopWatch-' + ($root.ToLowerInvariant() -replace '[\\:]', '_')
 
 $services = @(
     [pscustomobject]@{
@@ -69,14 +72,12 @@ $services += [pscustomobject]@{
     Out = 'team-worker.out.log'
     Err = 'team-worker.err.log'
 }
-if ($Action -ne 'start') {
-    $services += [pscustomobject]@{
-        Name = 'Laravel 调度器'
-        Pattern = 'artisan schedule:work'
-        Command = 'artisan schedule:work'
-        Out = 'scheduler.out.log'
-        Err = 'scheduler.err.log'
-    }
+$services += [pscustomobject]@{
+    Name = 'Laravel 调度器'
+    Pattern = 'artisan schedule:work'
+    Command = 'artisan schedule:work'
+    Out = 'scheduler.out.log'
+    Err = 'scheduler.err.log'
 }
 
 $router = Join-Path $PSScriptRoot 'p01-router.php'
@@ -135,9 +136,12 @@ function Test-RunningServices {
         $lastChange = $cache
     }
     foreach ($s in $services) {
-        if ($s.Command -eq 'artisan schedule:work') { continue }
         $processes = @(Find-PhpProcesses $s.Pattern)
         if (!$processes.Count) { throw "$($s.Name) 未运行，请查看 $($s.Err)" }
+        if ($s.Command -eq 'artisan schedule:work') {
+            if ($processes.Count -gt 1) { throw '检测到多个调度器，请检查启动方式' }
+            continue
+        }
         foreach ($process in $processes) {
             if ($process.CreationDate -lt $lastChange.LastWriteTime) {
                 throw "$($s.Name) 启动后配置发生变化，请在任务空闲时执行 stop 再 start"
@@ -163,6 +167,17 @@ function Show-Status {
 }
 
 function Stop-Services {
+    $signal = $null
+    if ([Threading.EventWaitHandle]::TryOpenExisting($watchName, [ref]$signal)) {
+        [void]$signal.Set()
+        $signal.Dispose()
+        $deadline = (Get-Date).AddSeconds(30)
+        while ([Threading.EventWaitHandle]::TryOpenExisting($watchName, [ref]$signal)) {
+            $signal.Dispose()
+            if ((Get-Date) -ge $deadline) { throw '保活进程未退出，请稍后重试' }
+            Start-Sleep -Milliseconds 200
+        }
+    }
     foreach ($p in @((Find-FixtureProcess 'php.exe' $router); (Find-FixtureProcess 'node.exe' $tls))) {
         if ($p) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
     }
@@ -202,7 +217,7 @@ function Start-Services {
     if ($lastQueue -cne $runtime.queue) {
         Set-Content -LiteralPath $queueFile -Value $runtime.queue -Encoding ascii
     }
-    if ($runtime.dir) { Start-Fixture $phpExe }
+    if ($runtime.dir -and $Action -ne 'watch') { Start-Fixture $phpExe }
     foreach ($s in $services) {
         $running = @(Find-PhpProcesses $s.Pattern)
 
@@ -234,10 +249,21 @@ function Start-Services {
 switch ($Action) {
     'watch' {
         $services = @($services | Where-Object { $_.Command -ne 'artisan feishu:listen' })
-        while ($true) {
-            try { Start-Services } catch { Write-Warning $_ }
-            Start-Sleep -Seconds 30
-        }
+        $created = $false
+        $signal = [Threading.EventWaitHandle]::new($false, 'ManualReset', $watchName, [ref]$created)
+        if (!$created) { $signal.Dispose(); throw '当前项目已有保活进程' }
+        $deadline = if ($WatchMinutes) { (Get-Date).AddMinutes($WatchMinutes) } else { [datetime]::MaxValue }
+        try {
+            while ((Get-Date) -lt $deadline -and !$signal.WaitOne(0)) {
+                try { Start-Services } catch { Write-Warning $_ }
+                try {
+                    $health = & php $artisan ops:queue-health 2>&1
+                    $status = if ($LASTEXITCODE -eq 0) { 'healthy' } else { "unhealthy $health" }
+                    Write-Output "$(Get-Date -Format o) $status"
+                } catch { Write-Warning $_ }
+                if ($signal.WaitOne(30000)) { break }
+            }
+        } finally { $signal.Dispose() }
     }
     'start' { Start-Services }
     'stop' { Stop-Services }

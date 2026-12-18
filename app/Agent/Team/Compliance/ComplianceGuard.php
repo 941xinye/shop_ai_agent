@@ -7,7 +7,7 @@ final class ComplianceGuard
     public static function verifyFacts(array $brief): void
     {
         $facts = implode("\n", [$brief['product_name'], ...$brief['spec_table'], $brief['package_content'], $brief['warranty']]);
-        $errors = array_merge(self::scan($facts, $brief['forbidden_words'])['errors'],
+        $errors = array_merge(self::scan($facts, $brief['forbidden_words'], true)['errors'],
             self::checkReferences($facts, $brief['authorized_brands'], $brief['usage_scope_confirmed'], $brief));
         if ($errors) {
             throw new \DomainException('[INPUT_REVIEW] 请核实商品资料：'.implode(', ', array_unique($errors)));
@@ -43,11 +43,15 @@ final class ComplianceGuard
         return array_values(array_unique($errors));
     }
 
-    public static function scan(string $text, array $forbidden): array
+    public static function scan(string $text, array $forbidden, bool $sourceFacts = false): array
     {
         $text = mb_convert_kana($text, 'as', 'UTF-8');
         $errors = [];
-        if (preg_match('/最好|最佳|永久|绝对|100\s*%|\b(?:best|guaranteed|forever)\b/iu', $text)) {
+        // Only a complete source material field can denote composition instead of a promise.
+        $claims = $sourceFacts
+            ? preg_replace('/^Material — 100% (?:Cotton|Polyester)$/mi', '', $text)
+            : $text;
+        if (preg_match('/最好|最佳|永久|绝对|100\s*%|\b(?:best|guaranteed|forever)\b/iu', $claims)) {
             $errors[] = 'ABSOLUTE_CLAIM';
         }
         if (preg_match('/治愈|根治|零风险|保证安全|保证收益|\b(?:cure[sd]?|risk[- ]free|guaranteed returns?)\b/iu', $text)) {

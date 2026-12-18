@@ -139,4 +139,7 @@ Artisan::command('store:daily', function (AgentNotificationService $notification
         }
     }
 })->purpose('Queue previous-day Feishu store reports and recent missing reports');
-Schedule::command('store:daily')->timezone(config('services.store.report_timezone'))->cron('0 9-23 * * *')->withoutOverlapping(30);
+$daily = Schedule::command('store:daily')->timezone(config('services.store.report_timezone'))->cron('0 9-23 * * *')->withoutOverlapping(30);
+// Catch a missed morning run without waiting a full hour. Share the hourly lock.
+Schedule::command('store:daily')->timezone(config('services.store.report_timezone'))->dailyAt('09:15')
+    ->createMutexNameUsing($daily->mutexName())->withoutOverlapping(30);

@@ -19,6 +19,41 @@ class StoreNotificationTest extends TestCase
 
     private int $failures = 0;
 
+    public function test_three_mornings_report_each_previous_local_day_once_per_site(): void
+    {
+        $start = \Carbon\CarbonImmutable::parse('2026-12-19', 'Asia/Shanghai');
+        foreach (range(0, 2) as $offset) {
+            $day = $start->addDays($offset);
+            foreach (['09:00', '09:15', '10:00'] as $slot) {
+                $this->travelTo($day->setTimeFromTimeString($slot)->utc());
+                if ($offset === 1 && $slot === '09:00') {
+                    continue;
+                }
+                $this->artisan('store:daily')->assertSuccessful();
+                $reports = DB::table('store_notifications')->where('kind', 'daily');
+                $this->assertSame(2 * ($offset + 1), $reports->count());
+                $this->assertSame(2, $reports->where('report_day', $day->subDay()->toDateString())
+                    ->distinct()->count('route_hash'));
+            }
+        }
+    }
+
+    public function test_morning_recovery_shares_the_hourly_lock_and_skips_duplicate_reports(): void
+    {
+        $events = collect(app(\Illuminate\Console\Scheduling\Schedule::class)->events())
+            ->filter(fn ($event) => str_contains($event->command ?? '', 'store:daily'));
+        $this->assertCount(2, $events);
+        $this->assertCount(1, $events->map(fn ($event) => $event->mutexName())->unique());
+        foreach (['08:59' => 0, '09:00' => 1, '09:14' => 0, '09:15' => 1, '10:00' => 1, '10:15' => 0] as $time => $due) {
+            $this->travelTo(\Illuminate\Support\Carbon::parse("2026-12-18 $time", 'Asia/Shanghai')->utc());
+            $this->assertCount($due, $events->filter(fn ($event) => $event->isDue($this->app)), $time);
+            if (in_array($time, ['09:15', '10:00'], true)) {
+                $this->artisan('store:daily')->assertSuccessful();
+                $this->assertSame(2, DB::table('store_notifications')->where('kind', 'daily')->count());
+            }
+        }
+    }
+
     protected function setUp(): void
     {
         parent::setUp();

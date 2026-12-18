@@ -18,6 +18,51 @@ final class SpecConsistency
         'v' => ['v', 0], '伏' => ['v', 0], 'hz' => ['hz', 0], 'khz' => ['hz', 3],
     ];
 
+    // Compare named measurements, never arbitrary model or SKU digits.
+    public static function titleWarnings(string $name, array $specs): array
+    {
+        $values = [];
+        foreach ($specs as $spec) {
+            [$field, $value] = explode(' — ', $spec, 2);
+            if (preg_match('/^(?:Pack Size|Quantity|Count|包装数量|件数)$/iu', $field) && ctype_digit(trim($value))) {
+                $value = trim($value).'-pack';
+            }
+            foreach (self::measurements($value) as [$kind, $key]) {
+                $values[$kind][$key] = true;
+            }
+        }
+        $warnings = [];
+        foreach (self::measurements($name) as [$kind, $key, $literal]) {
+            if (! isset($values[$kind][$key])) {
+                $warnings[] = isset($values[$kind])
+                    ? "标题{$kind}「{$literal}」与公开属性可能冲突，请核对"
+                    : "标题{$kind}「{$literal}」缺少公开属性佐证";
+            }
+        }
+
+        return array_values(array_unique($warnings));
+    }
+
+    private static function measurements(string $text): iterable
+    {
+        $text = mb_convert_kana($text, 'as', 'UTF-8');
+        $pattern = '/(?<![a-z0-9.])(\d+(?:\.\d+)?)(?:\h*[x×*]\h*(\d+(?:\.\d+)?))?\h*'
+            .'(kg|mg|g|千克|公斤|克|毫克|mm|cm|m|in|ft|毫米|厘米|米|-?pack|件装)(?![a-z0-9])/iu';
+        preg_match_all($pattern, $text, $matches, PREG_SET_ORDER);
+        foreach ($matches as [$literal, $first, $second, $unit]) {
+            $unit = mb_strtolower($unit);
+            $kind = match ($unit) {
+                'kg', 'mg', 'g', '千克', '公斤', '克', '毫克' => '重量',
+                '-pack', 'pack', '件装' => '件数',
+                default => '尺寸',
+            };
+            $unit = $kind === '件数' ? 'pack' : $unit;
+            $parts = $second === '' ? [$first] : [$first, $second];
+            $keys = array_map(fn ($part) => self::numbers($part.$unit)->key(), $parts);
+            yield [$kind, implode('/', $keys), $literal];
+        }
+    }
+
     public static function verify(string $text, array $specs, string $name): void
     {
         $allowed = [];
